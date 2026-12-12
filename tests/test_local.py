@@ -1,7 +1,6 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,11 +22,11 @@ class LocalTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.base = Path(folder.name).resolve()
         self.state = self.base / "state"
-        self.state.mkdir()
+        self.state.mkdir(mode=0o700)
         self.repos = {}
         for name in ("a","b"):
             path = self.base / name
-            subprocess.run(["git","init","-q","--template=",str(path)],check=True)
+            rm.git(self.base, "init", "-q", "--template=", str(path))
             self.repos[name] = str(path)
         self.write("a","send.go",'package demo\nfunc Dispatch(){ Publish("bread.ready") }\n')
         self.write("b","event.go",'package demo\nfunc Listen(){ Subscribe("bread.ready") }\n')

@@ -12,3 +12,13 @@
 !/engine/main_test.go
 !/tests/
 !/tests/test_local.py
+!/AGENTS.md
+!/python.sh
+!/safety.py
+!/tests/test_foundation.py
+!/docs/
+!/docs/ARCHITECTURE.md
+!/docs/BASELINE_AUDIT.md
+!/docs/DEVELOPMENT.md
+!/docs/ROADMAP.md
+!/docs/SECURITY.md
