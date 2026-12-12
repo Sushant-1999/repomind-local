@@ -59,5 +59,7 @@ grep -Fq 'bakery/publish.go:' "$work/result"
 grep -Fq 'courier/receive.go:' "$work/result"
 echo 'PASS: found both repositories.'
 if [[ "${1:-}" == --models ]]; then
-  ./rmind ask 'Trace DispatchBread and bread.ready. Who listens? Is retry behavior shown?' --hops 2
+  echo 'Checking the final cited answer...'
+  ./rmind ask 'Trace bread.ready in two short lines. Name the sending function and the listener registration function. Cite each line. Mention whether either excerpt shows retries.' --hops 2
+  echo 'PASS: model demo completed with a cited answer.'
 fi

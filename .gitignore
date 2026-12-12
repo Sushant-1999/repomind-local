@@ -26,3 +26,4 @@
 !/evidence.py
 !/tests/test_pipeline.py
 !/benchmark.py
+!/office-setup.sh

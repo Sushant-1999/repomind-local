@@ -284,3 +284,18 @@ class FoundationTest(unittest.TestCase):
             model.reset_mock()
             self.assertIn("changed", self.run_cli("ask", "bake", code=1))
             self.assertNotIn("chat", [call.args[0] for call in model.call_args_list])
+
+    def test_model_doctor_stops_at_chat_and_does_not_read_registry(self):
+        def response(route, payload=None):
+            if route == "tags":
+                return {"models": [{"name": name, "digest": "test"} for name in (rm.llm.EMBED, rm.llm.CHAT)]}
+            if route == "embed":
+                return {"embeddings": [[1.0] * 768]}
+            return {"done": True, "message": {"thinking": "private-marker", "content": ""}}
+        with patch.object(rm.llm, "api", side_effect=response), patch.object(rm, "read_registry") as read:
+            result = self.run_cli("doctor", code=1)
+            read.assert_not_called()
+        self.assertIn("Embedding dimensions: 768", result)
+        self.assertIn("without a final answer", result)
+        self.assertNotIn("private-marker", result)
+        self.assertFalse(self.state.exists())

@@ -13,6 +13,34 @@ With Git, Python 3.12+ with SQLite FTS5 and Go installed, run these commands in 
 
 The default demo is offline. No model installation or account is required. See the [development guide](docs/DEVELOPMENT.md), [security boundaries](docs/SECURITY.md), [architecture](docs/ARCHITECTURE.md), [baseline audit](docs/BASELINE_AUDIT.md) and [roadmap](docs/ROADMAP.md).
 
+## Office Mac with Ollama already installed
+
+Use the approved project checkout, local server and models. Run these commands from the folder containing `rmind`. If Ollama is already running with the required settings, keep it running and skip terminal A.
+
+**Terminal A** starts one foreground server. Leave it open and confirm the startup log shows `Ollama cloud disabled: true`.
+
+~~~sh
+./office-setup.sh --serve
+~~~
+
+**Terminal B** checks the listener. Confirm only the expected Ollama server is listening on 127.0.0.1:11434. Then run setup.
+
+~~~sh
+lsof -nP -iTCP:11434 -sTCP:LISTEN
+./office-setup.sh
+~~~
+
+This builds and tests RepoMind, runs the offline demo, then uses disposable synthetic repositories for the full model demo. It does not download software, register work repositories or edit your private registry. Wait for `PASS: office setup complete` and review the cited answer. Confirm that DispatchBread sends bread.ready and Register listens. The excerpts do not establish retry behavior.
+
+| Command | Purpose |
+| --- | --- |
+| `./office-setup.sh --check` | Check FTS5, local tags, embedding dimensions and a direct arithmetic chat request |
+| `./office-setup.sh --models` | Repeat only the model demo including the checks |
+| `./office-setup.sh --offline` | Build, test and run only the offline demo |
+| `./office-setup.sh --help` | Show all options |
+
+If embeddings work but chat fails, run `./office-setup.sh --check` and check the specific error. Chat requests use [Ollama's thinking control](https://docs.ollama.com/capabilities/thinking) to request final text directly. RepoMind rejects truncated output, thinking without an answer, unexpected tool requests and mismatched model tags. Verify the approved server version and exact local tags before trying again. Never paste model internals or company source into an issue.
+
 ## Explore an index
 
 After registering roots, run sync for each mode you use. Existing PR 01 databases upgrade on open and need a new sync. The following examples use the names from the temporary demo. Replace them with terms in your own authorized index. The demo deletes its temporary state on exit.

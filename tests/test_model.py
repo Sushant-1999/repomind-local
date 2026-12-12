@@ -95,3 +95,44 @@ class ModelTest(unittest.TestCase):
         payload = json.loads(self.conn.request.call_args.args[2])
         self.assertEqual(payload["options"]["num_ctx"], 16384)
         self.assertFalse(payload["stream"])
+
+    def test_chat_requests_final_answer_and_ignores_thinking(self):
+        self.reply(b'{"model":"gemma4:12b","done":true,"done_reason":"stop",'
+                   b'"message":{"role":"assistant","thinking":"private-marker","content":"OK [1]"}}')
+        self.assertEqual(lm.generate("question"), "OK [1]")
+        payload = json.loads(self.conn.request.call_args.args[2])
+        self.assertIs(payload["think"], False)
+        self.assertEqual(payload["keep_alive"], 0)
+
+    def test_chat_failure_diagnostics_are_specific_and_redacted(self):
+        message = {"role": "assistant", "content": "private-marker"}
+        cases = [
+            ({"model": "private-marker"}, "model mismatch"),
+            ({"done": False}, "completion"),
+            ({"done_reason": "length"}, "token limit"),
+            ({"message": None}, "assistant message"),
+            ({"message": dict(message, role="private-marker")}, "assistant message"),
+            ({"message": dict(message, tool_calls=["private-marker"])}, "tool request"),
+            ({"message": {"content": "", "thinking": "private-marker"}}, "without a final answer"),
+            ({"message": {"content": " "}}, "empty chat content"),
+            ({"message": {"content": ["private-marker"]}}, "content type"),
+        ]
+        for fields, reason in cases:
+            with self.subTest(reason=reason):
+                response = {"done": True, "message": message, **fields}
+                with patch.object(lm, "api", return_value=response), self.assertRaises(OperationError) as err:
+                    lm.generate("private-marker")
+                self.assertIn(reason, str(err.exception))
+                self.assertNotIn("private-marker", str(err.exception))
+
+    def test_doctor_has_a_separate_minimal_chat_probe(self):
+        self.reply(b'{"done":true,"message":{"content":"5"}}')
+        lm.check_chat()
+        payload = json.loads(self.conn.request.call_args.args[2])
+        self.assertIs(payload["think"], False)
+        self.assertEqual([m["role"] for m in payload["messages"]], ["user"])
+        self.assertIn("2 + 3", payload["messages"][0]["content"])
+        self.reply(b'{"done":true,"message":{"content":"private-marker"}}')
+        with self.assertRaisesRegex(OperationError, "arithmetic check") as err:
+            lm.check_chat()
+        self.assertNotIn("private-marker", str(err.exception))
