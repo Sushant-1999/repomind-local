@@ -1,5 +1,6 @@
 """Static, line-addressable evidence. No inferred link implies runtime wiring."""
 from collections import Counter
+from itertools import islice
 import re
 
 from safety import OperationError
@@ -48,7 +49,15 @@ def facts(text, info, start, end):
     return result
 
 
+def repo_filter(scope):
+    if not scope:
+        return "", ()
+    params = (scope,) if isinstance(scope, str) else tuple(scope)
+    return " AND repo IN (" + ",".join("?" for _ in params) + ")", params
+
+
 def neighbors(db, chunk, scope=None):
+    clause, params = repo_filter(scope)
     terms = db.execute("""SELECT kind,term FROM edges WHERE id=? AND kind IN
         ('produces','consumes','serves','requests','reads','writes','sets','config','calls','defines','literal','requires','module')
         ORDER BY CASE WHEN kind='literal' THEN 2 WHEN kind IN ('calls','defines') THEN 1 ELSE 0 END,
@@ -56,9 +65,9 @@ def neighbors(db, chunk, scope=None):
     seen = {chunk}
     for kind, term in terms:
         peer = PEER[kind]
-        rows = db.execute("""SELECT e.id FROM edges e JOIN chunks c ON e.id=c.id
-            WHERE e.term=? AND e.kind=? AND (? IS NULL OR c.repo=?) AND e.id!=?
-            ORDER BY e.id LIMIT 12""", (term, peer, scope, scope, chunk))
+        rows = db.execute(f"""SELECT e.id FROM edges e JOIN chunks c ON e.id=c.id
+            WHERE e.term=? AND e.kind=? {clause} AND e.id!=?
+            ORDER BY e.id LIMIT 12""", (term, peer, *params, chunk))
         for (other,) in rows:
             if other in seen:
                 continue
@@ -202,6 +211,7 @@ def is_test(path):
 
 def seed_overview(db, ranks, targets):
     """Give broad questions entry points even if the word 'architecture' is absent."""
+    clause, params = repo_filter(targets)
     for alias in targets:
         for (i,) in db.execute("""SELECT id FROM chunks WHERE repo=? AND
                 (path IN ('README.md','docs/ARCHITECTURE.md','main.py','index.ts','index.js','main.rs')
@@ -210,12 +220,38 @@ def seed_overview(db, ranks, targets):
         # Sample a few distinct boundary roles in path order. Expansion can then
         # reach their counterparts when scope permits.
         seen = set()
-        for i, kind in db.execute("""SELECT c.id,e.kind FROM chunks c JOIN edges e USING(id)
+        for i, kind, term in db.execute("""SELECT c.id,e.kind,e.term FROM chunks c JOIN edges e USING(id)
                 WHERE c.repo=? AND e.kind IN ('serves','consumes','produces','requests','writes','reads')
-                ORDER BY c.path,c.a,e.kind LIMIT 128""", (alias,)):
+                ORDER BY c.path,c.a,e.kind,e.term LIMIT 128""", (alias,)):
             if kind not in seen:
                 ranks[i] = max(ranks[i], 0.022)
                 seen.add(kind)
+            if len(targets) > 1 and kind in ("produces", "requests", "writes"):
+                peers = db.execute(f"""SELECT e.id FROM edges e JOIN chunks c USING(id)
+                    WHERE e.term=? AND e.kind=? AND repo!=? {clause} ORDER BY e.id LIMIT 3""",
+                                   (term, PEER[kind], alias, *params))
+                for (other,) in peers:
+                    ranks[i] = max(ranks[i], 0.048)
+                    ranks[other] = max(ranks[other], 0.048)
+
+
+def balanced(db, ranks, targets):
+    """Interleave ranked IDs, without loading candidate bodies into memory."""
+    ids = [i for i, _ in ranks.most_common()]
+    if len(targets) < 2:
+        return ids
+    owners = {}
+    for offset in range(0, len(ids), 256):
+        batch = ids[offset:offset+256]
+        slots = ",".join("?" for _ in batch)
+        owners.update(db.execute(f"SELECT id,repo FROM chunks WHERE id IN ({slots})", batch))
+    counts = Counter()
+
+    position = {}
+    for i in ids:
+        counts[owners[i]] += 1
+        position[i] = counts[owners[i]]
+    return sorted(ids, key=position.get)
 
 
 def prioritize(db, ranks, question, *, before_expansion):
@@ -239,12 +275,12 @@ def prioritize(db, ranks, question, *, before_expansion):
                     ranks[i] *= 1.3
 
 
-def diverse_rows(db, ranks, question):
+def diverse_rows(db, ranks, question, targets=()):
     # When many adapters implement the same method, reserve room for callers,
     # callees and other files before filling with more copies of that method.
     repeated, counts = [], Counter()
     compare = re.search(r"\b(compare|variants|implementations|differences|versus|vs)\b", question, re.I)
-    for i, _ in ranks.most_common():
+    for i in balanced(db, ranks, targets):
         row = db.execute("SELECT repo,path,a,b,body,symbol FROM chunks WHERE id=?", (i,)).fetchone()
         symbol = row[-1]
         if (not symbol and re.fullmatch(r"\s*package\s+\w+\s*", row[4])
@@ -257,3 +293,41 @@ def diverse_rows(db, ranks, question):
             yield row[:-1]
     for i in repeated:
         yield db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()
+
+
+def event_matches(hits):
+    roles = {}
+    # Match within the actual, overlap-trimmed excerpts the reader can inspect.
+    for i, (repo, path, _, _, body) in enumerate(hits, 1):
+        if is_test(path) or not path.endswith((".go", ".py", ".ts", ".js", ".java", ".rs")):
+            continue
+        for name, term in CALL.findall(body):
+            role = ROLE.get(name.lower())
+            if role in ("produces", "consumes") and term.isprintable():
+                roles.setdefault((role, term), {}).setdefault(repo, (i, name))
+    for (role, term), origins in roles.items():
+        if role != "produces":
+            continue
+        for sender, (i, send) in origins.items():
+            for receiver, (j, listen) in roles.get(("consumes", term), {}).items():
+                if sender == receiver:
+                    continue
+                yield i, j, f"{sender} contains {send} and {receiver} contains {listen} with the same argument “{term}”."
+
+
+def outline(hits):
+    """Describe literal source patterns only, independently of generated text."""
+    notes, covered = [], set()
+    for i, j, match in islice(event_matches(hits), 4):
+        notes.append({"text": match + " This suggests a possible event link. "
+                      "Check the broker and subscription configuration to verify delivery.",
+                      "sources": [i, j]})
+        covered.update((hits[i - 1][0], hits[j - 1][0]))
+    for i, (repo, path, a, b, body) in enumerate(hits, 1):
+        if repo in covered:
+            continue
+        covered.add(repo)
+        names = DEF.findall(body)[:3]
+        detail = " Look for " + ", ".join(names) + "." if names else ""
+        notes.append({"text": f"Inspect {repo}/{path} lines {a}–{b}." + detail, "sources": [i]})
+    return notes

@@ -336,17 +336,19 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
     try:
         if registry is not None and db.execute("SELECT v FROM meta WHERE k='registry'").fetchone() != (registry,):
             raise InputError("Registry changed. Run sync before searching")
-        params = (repo,) if repo else ()
-        scope = " AND repo=?" if repo else ""
+        if repo and overview:
+            overview = (repo,)
+        selected = repo or (overview if len(overview) > 1 else None)
+        scope, params = evidence.repo_filter(selected)
         words = dict.fromkeys(x for x in re.findall(r"[\w]{2,}",question.lower()) if x not in STOP)
         ranks = Counter()
         # Exact facts rescue punctuation-rich contracts and qualified identifiers.
         terms = dict.fromkeys(re.findall(r"[\w/][\w./:{}-]*", question))
         for term in [t for t in terms if t.lower() not in STOP][:16]:
-            exact = db.execute("""SELECT e.id,e.kind FROM edges e JOIN chunks c ON c.id=e.id
-                WHERE e.term=? AND (? IS NULL OR c.repo=?)
+            exact = db.execute(f"""SELECT e.id,e.kind FROM edges e JOIN chunks c ON c.id=e.id
+                WHERE e.term=? {scope}
                 ORDER BY CASE WHEN e.kind IN ('symbol','defines') THEN 0 ELSE 1 END,
-                         c.repo,c.path,c.a,e.kind LIMIT 24""", (term.rstrip("."), repo, repo))
+                         c.repo,c.path,c.a,e.kind LIMIT 24""", (term.rstrip("."), *params))
             for i, kind in exact:
                 ranks[i] = max(ranks[i], 0.032 if kind in ("symbol", "defines") else 0.016)
         if words:
@@ -361,13 +363,13 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
             cursor = db.execute("SELECT id,vec FROM chunks WHERE 1"+scope, params)
             for n,i in enumerate(nearest(cursor, q)):
                 ranks[i] += 1/(60+n)
-        evidence.seed_overview(db, ranks, (repo,) if repo and overview else overview)
+        evidence.seed_overview(db, ranks, overview)
         evidence.prioritize(db, ranks, question, before_expansion=True)
-        evidence.expand(db, ranks, repo, hops, trail)
+        evidence.expand(db, ranks, selected, hops, trail)
         evidence.prioritize(db, ranks, question, before_expansion=False)
         if trail is not None:
             trail[:] = list(evidence.explain(db, trail))
-        return evidence.compact(evidence.diverse_rows(db, ranks, question), top)
+        return evidence.compact(evidence.diverse_rows(db, ranks, question, overview), top)
     finally:
         db.rollback()
 
@@ -428,7 +430,7 @@ def query_chat(state, repos, lexical, request):
     style, repo = request["style"], request["repo"]
     query = answers.contextual_query(question, history)
     mode = answers.style_for(question, style)
-    overview = answers.overview_targets(query, mode, repo, repos) if not lexical else ()
+    overview = answers.overview_targets(question, mode, repo, repos, history) if not lexical else ()
     with closing(open_db(state, lexical)) as db:
         hits = retrieve(db, query, lexical, repo, top=12, hops=3 if mode in ("architecture", "deep") else 2,
                         release=not lexical, registry=registry_digest(repos), overview=overview)
@@ -436,10 +438,15 @@ def query_chat(state, repos, lexical, request):
         raise InputError("No matching code. Try a specific function, file or topic.")
     check_sources(hits, repos)
     result = {"hits": hits, "blocks": [], "skipped": 0}
+    if len(overview) > 1:
+        result["scope"] = overview
     if not lexical:
         try:
             result["blocks"], result["skipped"] = answers.explain(
                 question, hits, format_hits(hits), style, history)
+        except answers.RejectedAnswer as exc:
+            result["warning"] = str(exc)
+            result["outline"] = evidence.outline(hits)
         except OperationError as exc:
             # The evidence remains useful if chat or validation failed.
             result["warning"] = str(exc)

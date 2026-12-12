@@ -146,8 +146,13 @@ function turnView(turn) {
   if (turn.error) {
     box.append(el('div','warning',turn.error));
   } else {
-    const {hits, blocks, skipped, warning} = turn.result;
+    const {hits, blocks, skipped, warning, scope:targets, outline} = turn.result;
     const panel = sourcePanel(hits);
+    if (targets) {
+      box.append(el('div','scopeNote','Searching only ' + targets.join(' · ')));
+      const missing = targets.filter(name => !hits.some(hit => hit[0] === name));
+      if (missing.length) box.append(el('div','warning','No excerpts selected for ' + missing.join(', ')));
+    }
     let section = '';
     for (const block of blocks) {
       if (section !== block.section && block.section !== 'Answer') box.append(el('h3','',block.section));
@@ -155,7 +160,11 @@ function turnView(turn) {
       box.append(paragraph(block, panel));
     }
     if (warning || skipped) box.append(el('div','warning', warning || 'Some paragraphs failed the source checks and were omitted.'));
-    panel.open = !blocks.length;
+    if (outline) {
+      box.append(el('h3','','Source guide · static matches'));
+      for (const note of outline) box.append(paragraph(note, panel));
+    }
+    panel.open = !blocks.length && !outline;
     if (panel.open) panel.children[1].open = true;
     box.append(panel);
     if (blocks.length) {

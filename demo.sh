@@ -9,7 +9,7 @@ export REPOMIND_HOME="$work/state"
 for key in ${!GIT_@}; do unset "$key"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=''
 flags=(--lexical)
-if [[ "${1:-}" == --models ]]; then flags=(); ./rmind doctor; fi
+if [[ "${1:-}" == --models || "${1:-}" == --architecture ]]; then flags=(); ./rmind doctor; fi
 for service in bakery courier; do
   git init -q --template= "$work/$service"
 done
@@ -35,6 +35,44 @@ for service in bakery courier; do
   git -C "$work/$service" -c core.hooksPath=/dev/null add -- '*.go'
   ./rmind add-repo "$service" "$work/$service"
 done
+if [[ "${1:-}" == --architecture ]]; then
+  for service in receipts archive; do
+    git init -q --template= "$work/$service"
+  done
+  cat >>"$work/courier/receive.go" <<'EOF'
+
+func Deliver(bus Bus, order string) error {
+    return bus.Send("delivery.done", order)
+}
+EOF
+  cat >"$work/receipts/save.go" <<'EOF'
+package receipts
+func Register(r Router, save func(string) error) {
+    r.Listen("delivery.done", save)
+}
+EOF
+  cat >"$work/archive/copy.go" <<'EOF'
+package archive
+func Copy(r Router) { r.Listen("bread.ready", copyOrder) }
+EOF
+  for service in receipts archive; do
+    git -C "$work/$service" -c core.hooksPath=/dev/null add -- '*.go'
+    ./rmind add-repo "$service" "$work/$service"
+  done
+  ./rmind sync
+  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 >"$work/answer" || {
+    cat "$work/answer"
+    exit 1
+  }
+  cat "$work/answer"
+  for service in bakery courier receipts; do
+    grep -Eq "^\\[[0-9]+\\] $service/" "$work/answer"
+  done
+  if grep -Eq '^\[[0-9]+\] archive/' "$work/answer"; then exit 1; fi
+  echo 'PASS: three requested repositories retrieved and at least one cited paragraph accepted.'
+  echo 'Review the explanation. The two event names suggest links. The example does not wire Deliver to Register.'
+  exit 0
+fi
 run_demo() {
   if [[ ${#flags[@]} -eq 0 ]]; then ./rmind "$@"; else ./rmind --lexical "$@"; fi
 }

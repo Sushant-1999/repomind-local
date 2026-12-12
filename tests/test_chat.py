@@ -56,6 +56,43 @@ class AnswerTest(unittest.TestCase):
             self.assertIn("current evidence", messages[1]["content"])
             self.assertEqual(chat.call_args.kwargs["schema"], answers.schema(2))
 
+    def test_fenced_json_and_matching_duplicate_citation(self):
+        duplicate = self.good | {"text": self.good["text"] + " [1]"}
+        response = "```json\n" + json.dumps({"blocks": [duplicate]}) + "\n```"
+        self.assertEqual(answers.parse(response, self.hits), ([self.good], 0))
+        wrong = self.good | {"text": self.good["text"] + " [2]"}
+        self.assertEqual(answers.parse(json.dumps({"blocks": [wrong]}), self.hits), ([], 1))
+
+    def test_repair_rechecks_assigned_sources_and_never_replays_bad_text(self):
+        replies = ['{"blocks":[],"private":"discard me"}',
+                   '{"source_1":"DispatchBread publishes bread.ready.", "source_2":"Uses `invented` in Register."}']
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat", side_effect=replies) as chat:
+            blocks, skipped = answers.explain("Explain the event", self.hits, "current evidence")
+        self.assertEqual(chat.call_count, 2)
+        self.assertNotIn("discard me", str(chat.call_args))
+        self.assertIn("source_2", chat.call_args.kwargs["schema"]["properties"])
+        self.assertEqual(skipped, 1)
+        self.assertEqual([b["sources"] for b in blocks], [[1]])
+
+    def test_no_retry_on_transport_error_or_partial_success(self):
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat") as chat:
+            chat.return_value = json.dumps({"blocks": [self.good, {}]})
+            self.assertEqual(answers.explain("Why?", self.hits, "data"), ([self.good], 1))
+            chat.assert_called_once()
+            chat.reset_mock()
+            chat.side_effect = OperationError("timeout")
+            with self.assertRaisesRegex(OperationError, "timeout"):
+                answers.explain("Why?", self.hits, "data")
+            chat.assert_called_once()
+
+    def test_named_scope_uses_most_recent_question_and_respects_picker(self):
+        repos = ["demo-api", "demo-jobs", "demo-web"]
+        history = [{"question": "Explain demo-api and demo-jobs", "summary": "demo-web"}]
+        self.assertEqual(answers.overview_targets("Explain again", "auto", None, repos, history), repos[:2])
+        self.assertEqual(answers.overview_targets("DEMO-web, demo-jobs.", "auto", None, repos, history), repos[1:])
+        self.assertEqual(answers.overview_targets("Explain again", "architecture", repos[2], repos, history),
+                         (repos[2],))
+
 
 class RequestTest(unittest.TestCase):
     def setUp(self):

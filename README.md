@@ -36,8 +36,11 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 | --- | --- |
 | `./office-setup.sh --check` | Check FTS5, local tags, embedding dimensions and a direct arithmetic chat request |
 | `./office-setup.sh --models` | Repeat only the model demo including the checks |
+| `./office-setup.sh --architecture` | Test a three-service question with Gemma and an unrelated fourth repository |
 | `./office-setup.sh --offline` | Build, test and run only the offline demo |
 | `./office-setup.sh --help` | Show all options |
+
+Run `./office-setup.sh --architecture` after setup to check retrieval and answer formatting with the installed local model. This uses disposable fixtures only. Check that bakery, courier and receipts appear in the references and archive stays out. Look for two candidate events, `bread.ready` and `delivery.done`. The code never shows who supplies the delivery callback. A claim that the complete flow runs in production is unsupported. A pass checks repository coverage and at least one accepted paragraph. Read the answer to assess completeness and accuracy.
 
 If embeddings work but chat fails, run `./office-setup.sh --check` and check the specific error. Chat requests use [Ollama's thinking control](https://docs.ollama.com/capabilities/thinking) to request final text directly. RepoMind rejects truncated output, thinking without an answer, unexpected tool requests and mismatched model tags. Verify the approved server version and exact local tags before trying again. Never paste model internals or company source into an issue.
 
@@ -54,7 +57,7 @@ If status reports that sync is required or your sources have changed, run `./rmi
 
 Chat opens a local browser tab. To open it beside your editor, run `./rmind chat --no-open` and paste the full private URL into a trusted local browser pane. Keep the terminal open. Press Ctrl+C there to stop the server. The URL grants access to your indexed code while the server runs. Keep it private and disable browser sync and untrusted extensions.
 
-Select a repository in the upper right for a focused walkthrough. Choose **All repositories** and name a route, event or symbol for cross-service questions. Changing scope starts a new conversation. Enter sends a question, Shift+Enter adds a line, and Cmd/Ctrl+K starts a fresh chat. Click a numbered citation to open the corresponding source lines. The tab retains up to 20 chats with 30 turns each until reload or close. Follow-ups use up to three recent turns.
+Select a repository in the upper right for a focused walkthrough. Choose **All repositories** and name a route, event or symbol for cross-service questions. With **All repositories** selected, name two to six registered aliases in one question to limit AI retrieval to those repositories. The answer shows the detected scope. Short follow-ups can inherit that selection from the last three questions. Start a new chat to search broadly again. Changing scope starts a new conversation. Enter sends a question, Shift+Enter adds a line, and Cmd/Ctrl+K starts a fresh chat. Click a numbered citation to open the corresponding source lines. The tab retains up to 20 chats with 30 turns each until reload or close. Follow-ups use up to three recent turns.
 
 | Style | Example question |
 | --- | --- |
@@ -66,7 +69,7 @@ Select a repository in the upper right for a focused walkthrough. Choose **All r
 
 Replace demo identifiers with terms in your own repositories. You can switch styles for follow-ups. For example, after a high-level overview, ask “What happens to that input on the error path?” For a different topic start a new chat. To see only matching code without inference, use `./rmind --lexical chat` after a lexical sync. The terminal also accepts `./rmind ask 'Explain DispatchBread' --style learn` with styles `auto`, `learn`, `architecture`, `deep` and `debug`.
 
-The model needs relevant indexed examples to explain a concept. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
+The model needs relevant indexed examples to explain a concept. If the first response fails all paragraph checks, RepoMind tries once more with one field per excerpt. This can take longer. If both attempts fail, chat shows the failure category and a static source guide with clickable references. The guide can identify matching event strings but cannot prove message delivery. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
 
 ## Explore an index
 

@@ -250,3 +250,39 @@ class PipelineTest(unittest.TestCase):
         self.assertNotIn("test_convert.py", {h[1] for h in regular})
         comparison = rm.retrieve(self.db, "Compare Convert implementations", True, top=5)
         self.assertEqual(sum(h[1].startswith("adapters/") for h in comparison), 5)
+
+    def test_three_named_repos_and_followup_exclude_unrelated_listener(self):
+        extra = self.base / "unrelated"
+        rm.git(self.base, "init", "-q", "--template=", str(extra))
+        self.repos["unrelated"] = str(extra)
+        self.track("unrelated", "entry.go", 'package main\nfunc Other(){ bus.Listen("order.ready", run) }')
+        for i in range(7):
+            self.track("orders", f"notes{i}.md", "orders flow " * 200)
+        vector = struct.pack("<ff", 0, 1)
+        with closing(rm.open_db(self.state, False)) as db, patch.object(rm.llm, "check", return_value="v1"), \
+                patch.object(rm.llm, "embed", side_effect=lambda batch, **kwargs: [vector]*len(batch)), \
+                patch.object(rm.llm, "chat", return_value='{"bad":"private output"}') as chat:
+            rm.sync(db, self.repos, self.state, False)
+            question = "Investigate how orders, fulfillment and mail interact. Trace order.ready."
+            request = dict(repo=None, style="architecture", question=question, history=[])
+            first = rm.query_chat(self.state, self.repos, False, request)
+            second = rm.query_chat(self.state, self.repos, False, request | dict(
+                question="Explain it more clearly", history=[dict(question=question, summary="")]))
+            self.assertEqual(chat.call_count, 4)
+            for result in (first, second):
+                self.assertEqual({hit[0] for hit in result["hits"]}, {"orders", "fulfillment", "mail"})
+                self.assertEqual(len({hit[0] for hit in result["hits"][:3]}), 3)
+                self.assertIn("missing paragraphs", result["warning"])
+                self.assertNotIn("private output", str(result))
+                self.assertFalse(result["blocks"])
+                terms = set()
+                for note in result["outline"]:
+                    for term in ("order.ready", "mail.ready"):
+                        if term in note["text"]:
+                            terms.add(term)
+                            self.assertEqual(len(note["sources"]), 2)
+                            for index in note["sources"]:
+                                self.assertIn(term, result["hits"][index - 1][4])
+                self.assertEqual(terms, {"order.ready", "mail.ready"})
+            for call in chat.call_args_list:
+                self.assertNotIn("unrelated/", str(call))
