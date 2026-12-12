@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/rmind.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export REPOMIND_HOME="$work/state"
+flags=(--lexical)
+if [[ "${1:-}" == --models ]]; then flags=(); ./rmind doctor; fi
+for service in bakery courier; do
+  git init -q --template= "$work/$service"
+done
+cat >"$work/bakery/publish.go" <<'EOF'
+package bakery
+
+type Bus interface { Send(string, string) error }
+
+func DispatchBread(bus Bus, order string) error {
+    return bus.Send("bread.ready", order)
+}
+EOF
+cat >"$work/courier/receive.go" <<'EOF'
+package courier
+
+type Router interface { Listen(string, func(string) error) }
+
+func Register(r Router, deliver func(string) error) {
+    r.Listen("bread.ready", deliver)
+}
+EOF
+for service in bakery courier; do
+  git -C "$work/$service" -c core.hooksPath=/dev/null add -- '*.go'
+  ./rmind add-repo "$service" "$work/$service"
+done
+run_demo() {
+  if [[ ${#flags[@]} -eq 0 ]]; then ./rmind "$@"; else ./rmind --lexical "$@"; fi
+}
+run_demo sync
+run_demo sync
+run_demo status
+run_demo context 'DispatchBread' --hops 2 >"$work/result"
+cat "$work/result"
+grep -Fq 'bakery/publish.go:' "$work/result"
+grep -Fq 'courier/receive.go:' "$work/result"
+echo 'PASS: found both repositories.'
+if [[ "${1:-}" == --models ]]; then
+  ./rmind ask 'Trace DispatchBread and bread.ready. Who listens? Is retry behavior shown?' --hops 2
+fi

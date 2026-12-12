@@ -1,0 +1,118 @@
+# RepoMind Local 0.3
+
+Ask a question across several local Git checkouts. Inspect source excerpts with file and line references before trusting the answer. Designed for macOS, with Linux support. No Python packages, Go modules, Docker, hosted LLM API or background sync required.
+
+## 1. Prepare a personal Mac
+
+Use a fresh directory outside any Git repo. Review the scripts first. Dependencies are Git, Python 3.12+ with SQLite FTS5, Go 1.22+ for the analyzer and fast scorer, and optionally Ollama for semantic search and answers. GitHub CLI is only needed to publish. If Homebrew is already installed, the following installs tools and downloads software over the internet. Skip existing tools as appropriate.
+
+~~~sh
+brew install python@3.12 go gh ollama
+chmod +x rmind setup.sh demo.sh publish.sh
+./setup.sh
+./demo.sh
+~~~
+
+If you already have a newer Python, use `export PYTHON=python3` in each terminal after checking the version. If Git is missing on macOS, install the Command Line Tools with `xcode-select --install` and finish the installer first.
+
+Setup compiles only the included Go code into .build, runs Go and Python tests, and checks FTS5. The demo creates temporary tracked files in two disposable Git repos, indexes them twice, asserts that DispatchBread finds the courier via bread.ready and removes the demo files on exit. Look for **PASS: found both repositories** and zero changes on the second sync. The demo never touches your real registry. Use `./setup.sh --python-only` to try the line-based fallback without building Go. A previously built engine is still used if present.
+
+## 2. Test real models on the personal Mac
+
+If Ollama is already running, quit the existing server before starting this one. Do not run two installations. In terminal A run the following and keep it open.
+
+~~~sh
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 ollama serve
+~~~
+
+Check server logs for “Ollama cloud disabled: true” and verify the listener is loopback only. This setting applies to that server process. Restart with the same settings next time. In terminal B, from the project folder, download the models once and test with synthetic data.
+
+~~~sh
+export OLLAMA_HOST=127.0.0.1:11434
+lsof -nP -iTCP:11434 -sTCP:LISTEN
+ollama pull embeddinggemma-2:270m
+ollama pull gemma4:12b
+ollama list
+./demo.sh --models
+~~~
+
+Expect a nonempty answer to a tiny arithmetic check, an embedding dimension, two referenced files, and a cited answer about publishing and listening. Review the answer. The demo shows no retries or deployed broker. The two matching literals suggest a connection. The model may still make mistakes. If a citation check fails, inspect the excerpts. A machine with limited free memory can start with just the offline demo. Context is set to 16,384 tokens. Expect model swapping with one loaded model. Measure before scaling.
+
+Ollama references are [local-only mode](https://docs.ollama.com/faq), [chat model](https://ollama.com/library/gemma4:12b) and [embedding model](https://ollama.com/library/embeddinggemma-2:270m). No API key is used. RepoMind sends HTTP requests only to the fixed IPv4 loopback address and rejects non-200 replies. Verify the local service and its settings independently. A local endpoint alone cannot establish what the server does with its input.
+
+## 3. Optional one-time public release from a personal device
+
+Only publish generic, personally owned files. Read all 11 files listed by preview. This script is for the first release only and refuses existing repositories. Use your personal GitHub account. Do not paste login codes or tokens into chat. Make sure Git is configured to authenticate to GitHub with that account.
+
+~~~sh
+./publish.sh --preview
+gh auth status --hostname github.com
+# If needed, sign in interactively
+gh auth login --hostname github.com --web --git-protocol https
+gh auth setup-git --hostname github.com
+gh api user --jq .login
+./publish.sh
+~~~
+
+The script displays the destination, asks for the exact owner/repo, initializes Git with a local GitHub noreply author, stages only listed paths, commits and runs gh repo create with --public and --push. The repository name is repomind-local. Record the printed revision. If publishing fails after the local commit, inspect `git status`, `git remote -v` and GitHub before retrying. If the correct origin exists and the remote is empty, use `git push -u origin main`. Never force push or delete existing history to retry.
+
+For a separate offline source package, after reviewing the commit run the following on the personal device.
+
+~~~sh
+git archive --format=zip --prefix=repomind-local/ -o ../repomind-source.zip HEAD
+shasum -a 256 ../repomind-source.zip
+git rev-parse HEAD
+~~~
+
+## 4. Managed device handoff
+
+Follow the organization's software intake rules and approved channel for external code. Have the tool, exact models, local inference service, storage and source scope approved before installation or indexing. If internet sync is restricted, submit the reviewed source archive and checksum for an approved internal mirror or distribution. Never transfer company content through a personal account, cloud folder or removable drive. Only the generic source travels to the managed machine. Do not sign into personal AI or GitHub accounts there.
+
+For an approved internal Git mirror, replace both values with the approved URL and the reviewed full commit ID. Skip this block for archive delivery. Compare the archive checksum against the independently supplied checksum before extraction.
+
+~~~sh
+MIRROR_URL='REPLACE_WITH_APPROVED_MIRROR'
+REV='REPLACE_WITH_REVIEWED_COMMIT'
+git clone --no-checkout "$MIRROR_URL" repomind-local
+cd repomind-local
+git checkout --detach "$REV"
+test "$(git rev-parse HEAD)" = "$REV" && echo 'Revision verified'
+~~~
+
+Stop on any mismatch. Obtain runtimes and model files through approved software distribution. Never use public package installs or model pulls where restricted. If standalone inference is prohibited, do not use the model commands. This version does not implement a managed inference gateway. With approval, run setup and the synthetic demo first. Run the model demo only when the local server and both models have been cleared and configured.
+
+## 5. Use two authorized repositories first
+
+Choose an approved unsynced private folder for state. The default is ~/.repomind-local. It must be outside the tool and selected repositories. Use the same REPOMIND_HOME in every shell. Replace the two example paths with exact Git roots.
+
+~~~sh
+export REPOMIND_HOME="$HOME/.repomind-local"
+./rmind add-repo service-a "$HOME/work/service-a"
+./rmind add-repo service-b "$HOME/work/service-b"
+./rmind --lexical sync
+./rmind --lexical status
+./rmind --lexical context 'SomeKnownFunction' --repo service-a
+~~~
+
+The --lexical option uses a separate database without contacting Ollama. For the full hybrid pipeline after the real model demo passes, use the following.
+
+~~~sh
+./rmind sync
+./rmind status
+./rmind map
+./rmind context 'SomeKnownFunction' --hops 2
+./rmind ask 'Where is SomeKnownFunction called and what happens on error?' --hops 2
+./rmind bench 'SomeKnownFunction'
+~~~
+
+Repeat sync after local changes. It never fetches, pulls, edits code, or executes indexed code. The tool reads tracked working-tree files including uncommitted changes. It skips untracked files, symlinks, hidden paths, common dependency directories, several credential patterns, files over 250 KB, binary text and lines over 3,000 characters. The extension allowlist is in repomind.py. Review it before adding repos. Detection is incomplete. Avoid sensitive questions in shell history. Check local output, backups, retention rules and terminal logs.
+
+To stop indexing a repo, remove its alias from the private repos.json when no command is running and sync each previously used index. For the last repo, retire the state directory according to retention policy. Source excerpts, paths, vectors, metadata, SQLite journals and backups can persist in plaintext. Deleting a row does not securely erase it. Keep this data off Git and personal services.
+
+## Retrieval and evaluation
+
+- Each sync reads eligible files and hashes them. It replaces only changed files and removes missing entries in a transaction. A failed sync rolls back. Changing the embedding digest requires a fresh index. After upgrading from v0.2 start with a new directory. Never copy old indexes into this checkout.
+- Go declarations produce symbols, syntactic calls and literals. Invalid Go and other languages fall back to line chunks. The map groups paths and symbols by repository. Links are candidate matches on short names and shared literals. They do not resolve types, deployment config, routing or runtime traces.
+- Hybrid retrieval fuses FTS5 BM25 with cosine rankings and expands matching links for up to two hops. Each file contributes at most two excerpts. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
+- The answer layer checks citation number bounds only. Always open the referenced lines to verify the claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
+- Before expanding, test ten known questions including missing features, errors and cross-repo paths. Compare top five hits with source truth. Track first and second sync durations, warm retrieval time with bench, model answer time and memory pressure. Add repos in small batches only after the results are useful.

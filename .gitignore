@@ -1,0 +1,14 @@
+*
+!/.gitignore
+!/README.md
+!/rmind
+!/setup.sh
+!/demo.sh
+!/publish.sh
+!/repomind.py
+!/localmodel.py
+!/engine/
+!/engine/main.go
+!/engine/main_test.go
+!/tests/
+!/tests/test_local.py

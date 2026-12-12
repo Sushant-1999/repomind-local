@@ -1,0 +1,131 @@
+// Local helpers. No source files are opened by this program.
+package main
+
+import (
+    "bufio"
+    "container/heap"
+    "encoding/binary"
+    "encoding/json"
+    "fmt"
+    "go/ast"
+    "go/parser"
+    "go/token"
+    "io"
+    "os"
+    "strconv"
+)
+
+type part struct {
+    Start int
+    End int
+    Name string
+    Calls []string
+    Keys []string
+}
+
+func analyze(src string) []part {
+    fs := token.NewFileSet()
+    file, err := parser.ParseFile(fs, "input.go", src, parser.ParseComments|parser.SkipObjectResolution)
+    if err != nil { return nil }
+    parts := []part{}
+    line := func(p token.Pos) int { return fs.PositionFor(p, false).Line }
+    for _, decl := range file.Decls {
+        p := part{Start: line(decl.Pos()), End: line(decl.End())}
+        switch d := decl.(type) {
+        case *ast.FuncDecl:
+            p.Name = d.Name.Name
+            if d.Doc != nil { p.Start = line(d.Doc.Pos()) }
+        case *ast.GenDecl:
+            if d.Doc != nil { p.Start = line(d.Doc.Pos()) }
+            if len(d.Specs) > 0 {
+                switch spec := d.Specs[0].(type) {
+                case *ast.TypeSpec:
+                    p.Name = spec.Name.Name
+                case *ast.ValueSpec:
+                    if len(spec.Names) > 0 { p.Name = spec.Names[0].Name }
+                }
+            }
+        }
+        ast.Inspect(decl, func(n ast.Node) bool {
+            switch x := n.(type) {
+            case *ast.CallExpr:
+                switch f := x.Fun.(type) {
+                case *ast.Ident:
+                    p.Calls = append(p.Calls, f.Name)
+                case *ast.SelectorExpr:
+                    p.Calls = append(p.Calls, f.Sel.Name)
+                }
+            case *ast.BasicLit:
+                if x.Kind == token.STRING {
+                    if s, e := strconv.Unquote(x.Value); e == nil && len(s) <= 160 {
+                        p.Keys = append(p.Keys, s)
+                    }
+                }
+            }
+            return true
+        })
+        parts = append(parts, p)
+    }
+    return parts
+}
+
+type hit struct { ID int64; Score float64 }
+type best []hit
+func (b best) Len() int { return len(b) }
+func (b best) Less(i, j int) bool { return b[i].Score < b[j].Score }
+func (b best) Swap(i, j int) { b[i], b[j] = b[j], b[i] }
+func (b *best) Push(x any) { *b = append(*b, x.(hit)) }
+func (b *best) Pop() any {
+    old := *b
+    n := len(old)-1
+    *b = old[:n]
+    return old[n]
+}
+
+// Wire format: uint32 dimension, query vector, then (int64 ID, vector) records.
+// Float32s are little endian. Keep only the 64 highest dot products.
+func rank(r io.Reader) ([]int64, error) {
+    read := func(dst any) error { return binary.Read(r, binary.LittleEndian, dst) }
+    var dim uint32
+    if err := read(&dim); err != nil || dim == 0 || dim > 65536 {
+        return nil, fmt.Errorf("invalid dimension")
+    }
+    q, v := make([]float32, dim), make([]float32, dim)
+    if err := read(q); err != nil { return nil, err }
+    b := &best{}
+    for {
+        var id int64
+        if err := read(&id); err != nil {
+            if err == io.EOF { break }
+            return nil, err
+        }
+        if err := read(v); err != nil { return nil, err }
+        var score float64
+        for i, x := range q { score += float64(x) * float64(v[i]) }
+        if b.Len() < 64 { heap.Push(b, hit{id, score}) } else if score > (*b)[0].Score {
+            (*b)[0] = hit{id, score}
+            heap.Fix(b, 0)
+        }
+    }
+    out := make([]int64, b.Len())
+    for i := len(out)-1; i >= 0; i-- { out[i] = heap.Pop(b).(hit).ID }
+    return out, nil
+}
+
+func main() {
+    r, enc := bufio.NewReaderSize(os.Stdin, 65536), json.NewEncoder(os.Stdout)
+    if len(os.Args) == 2 && os.Args[1] == "rank" {
+        ids, err := rank(r)
+        if err != nil || enc.Encode(ids) != nil { os.Exit(1) }
+        return
+    }
+    dec := json.NewDecoder(r)
+    for {
+        var src string
+        if err := dec.Decode(&src); err != nil {
+            if err == io.EOF { return }
+            os.Exit(1)
+        }
+        if enc.Encode(analyze(src)) != nil { os.Exit(1) }
+    }
+}
