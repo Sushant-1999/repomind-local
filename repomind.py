@@ -468,7 +468,9 @@ def main():
         if not a.lexical:
             llm.check(chat=True)
             print("Embedding dimensions:",len(llm.embed(["test"], release=True)[0])//4)
-            print(clean(llm.generate("What is the return value? [1] func Sum() int { return 2+3 }")))
+            print(f"Checking local chat with {llm.CHAT}...", flush=True)
+            llm.check_chat()
+            print("Local chat OK. 2 + 3 = 5")
         return
     state = state_path()
     repos = read_registry(state)
