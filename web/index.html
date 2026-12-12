@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RepoMind · Local chat</title>
+<link rel="stylesheet" href="/chat.css">
+<script src="/chat.js" defer></script>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="logo" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+ <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+ <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+ <symbol id="repo" viewBox="0 0 24 24"><path d="M5 17V5q0-2 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 7h6"/></symbol>
+ <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="flow" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8v8m0 0q0-3 5-3h4q3 0 3-2.5"/></symbol>
+ <symbol id="learn" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14"/></symbol>
+ <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+ <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+ <symbol id="arrow" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+ <symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+ <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+ <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+ <symbol id="bubble" viewBox="0 0 24 24"><path d="M6 4h12q3 0 3 3v8q0 3-3 3H9l-6 3V7q0-3 3-3z"/></symbol>
+ <symbol id="control" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+</svg>
+<button id="shade" aria-label="Close sidebar"></button>
+<aside id="side">
+ <div class="brand"><svg><use href="#logo"/></svg>RepoMind <small>Local</small></div>
+ <button id="new"><svg><use href="#add"/></svg>New chat<kbd>⌘ K</kbd></button>
+ <div class="label">Recent chats</div>
+ <nav id="recent" aria-label="Recent chats"></nav>
+ <div class="privacy">Chats stay in this tab until you reload or close it.</div>
+ <div id="connection"><i></i><span>Connecting…</span></div>
+</aside>
+<main>
+ <header>
+  <button id="toggle" class="icon" aria-label="Toggle chats" title="Toggle chats"><svg><use href="#panel"/></svg></button>
+  <span id="title">New chat</span>
+  <label class="picker" id="scope"><svg><use href="#repo"/></svg><select id="repository" aria-label="Repository scope"><option value="">All repositories</option></select><svg><use href="#down"/></svg></label>
+  <button id="quick" class="icon" title="New chat" aria-label="New chat"><svg><use href="#add"/></svg></button>
+ </header>
+ <div id="scroll">
+  <div id="welcome" class="column">
+   <svg class="art" viewBox="0 0 336 148" aria-hidden="true">
+    <defs>
+     <linearGradient id="facets" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a8f5dd"/><stop offset=".5" stop-color="#56cdb8"/><stop offset="1" stop-color="#236a6f"/></linearGradient>
+     <linearGradient id="edge"><stop stop-color="#265352"/><stop offset=".5" stop-color="#388579"/><stop offset=".5" stop-color="#1a4f50"/><stop offset="1" stop-color="#183238"/></linearGradient>
+     <g id="tile" stroke="#6bdcc1" stroke-linejoin="round">
+      <path fill="url(#edge)" d="M111 55v10q0 3 5 6l45 24q7 4 14 0l45-24q5-3 5-6V55L168 79Z"/>
+      <path fill="#1b3235" d="M116 50l45-24q7-4 14 0l45 24q10 5 0 10l-45 24q-7 4-14 0l-45-24q-10-5 0-10Z"/>
+      <path d="m122 68 12 6" stroke="#c2ffef" stroke-width="2" stroke-linecap="round"/>
+     </g>
+    </defs>
+    <g stroke="#366c65" fill="none"><path d="M122 103H86L63 81H24M218 97h43l21-21h34M219 63h20l26-26h22M106 75H75L51 51H40"/><path stroke-dasharray="3 5" d="m82 30 38 24m100 62 35 16"/></g>
+    <g fill="#71dbc1"><circle cx="24" cy="81" r="2.5"/><circle cx="316" cy="76" r="2.5"/><circle cx="287" cy="37" r="2.5"/><circle cx="40" cy="51" r="2.5"/></g>
+    <use href="#tile" y="38" opacity=".6"/><use href="#tile" y="19"/><use href="#tile"/>
+    <path fill="url(#facets)" stroke="#b2ffea" d="M116 50l45-24q7-4 14 0l45 24q10 5 0 10l-45 24q-7 4-14 0l-45-24q-10-5 0-10Z"/>
+    <g fill="none" stroke="#103935" stroke-width="3.5"><path d="m149 64 35-19m-19 11 16 9"/><g fill="#88e4c8"><ellipse cx="149" cy="64" rx="5" ry="3.5"/><ellipse cx="184" cy="45" rx="5" ry="3.5"/><ellipse cx="184" cy="66" rx="5" ry="3.5"/></g></g>
+   </svg>
+   <h1>Explore your codebase</h1>
+   <p id="intro">Ask a question and follow the evidence back to the source.</p>
+   <div id="ideas"></div>
+  </div>
+  <div class="column" id="thread" role="log" aria-live="polite"></div>
+ </div>
+ <footer class="column">
+  <div id="notice" role="status"></div>
+  <form id="composer">
+   <textarea rows="2" id="question" aria-label="Ask RepoMind" placeholder="Ask about your code, a concept or a flow…" spellcheck="false" autocomplete="off" disabled></textarea>
+   <div class="bar">
+    <label class="picker" id="stylePicker"><svg><use href="#control"/></svg><select id="style" aria-label="Explanation style"><option value="auto">Auto</option><option value="learn">Teach me</option><option value="architecture">Architecture</option><option value="deep">Deep dive</option><option value="debug">Debug</option></select><svg><use href="#down"/></svg></label>
+    <span id="model"><svg><use href="#chip"/></svg><span></span></span>
+    <button type="submit" id="send" aria-label="Send message" title="Send message" disabled><svg><use href="#up"/></svg></button>
+   </div>
+  </form>
+  <div id="hint">Enter to send · Shift + Enter for a new line</div>
+ </footer>
+</main>
+</body>
+</html>

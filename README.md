@@ -41,6 +41,33 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 
 If embeddings work but chat fails, run `./office-setup.sh --check` and check the specific error. Chat requests use [Ollama's thinking control](https://docs.ollama.com/capabilities/thinking) to request final text directly. RepoMind rejects truncated output, thinking without an answer, unexpected tool requests and mismatched model tags. Verify the approved server version and exact local tags before trying again. Never paste model internals or company source into an issue.
 
+## Chat with your repositories
+
+Use the same private `REPOMIND_HOME` you used for registration and sync. For an existing hybrid index, start the approved local Ollama server if needed and run the following in the RepoMind checkout.
+
+~~~sh
+./rmind status
+./rmind chat
+~~~
+
+If status reports that sync is required or your sources have changed, run `./rmind sync` first. The chat update works with the existing index format. See [Register repositories](#register-repositories) for initial setup.
+
+Chat opens a local browser tab. To open it beside your editor, run `./rmind chat --no-open` and paste the full private URL into a trusted local browser pane. Keep the terminal open. Press Ctrl+C there to stop the server. The URL grants access to your indexed code while the server runs. Keep it private and disable browser sync and untrusted extensions.
+
+Select a repository in the upper right for a focused walkthrough. Choose **All repositories** and name a route, event or symbol for cross-service questions. Changing scope starts a new conversation. Enter sends a question, Shift+Enter adds a line, and Cmd/Ctrl+K starts a fresh chat. Click a numbered citation to open the corresponding source lines. The tab retains up to 20 chats with 30 turns each until reload or close. Follow-ups use up to three recent turns.
+
+| Style | Example question |
+| --- | --- |
+| Auto | What problem does this service solve and where should I start reading? |
+| Teach me | Explain publish/subscribe from first principles. How does this project use it? Show one example. |
+| Architecture | Trace `bread.ready` across services. Which links are inferred and which are explicit? |
+| Deep dive | Walk through `DispatchBread` with one input. Which values change and what is returned? |
+| Debug | If delivery fails here, where could the error go? Which checks could distinguish the causes? |
+
+Replace demo identifiers with terms in your own repositories. You can switch styles for follow-ups. For example, after a high-level overview, ask “What happens to that input on the error path?” For a different topic start a new chat. To see only matching code without inference, use `./rmind --lexical chat` after a lexical sync. The terminal also accepts `./rmind ask 'Explain DispatchBread' --style learn` with styles `auto`, `learn`, `architecture`, `deep` and `debug`.
+
+The model needs relevant indexed examples to explain a concept. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
+
 ## Explore an index
 
 After registering roots, run sync for each mode you use. Existing PR 01 databases upgrade on open and need a new sync. The following examples use the names from the temporary demo. Replace them with terms in your own authorized index. The demo deletes its temporary state on exit.
@@ -139,6 +166,8 @@ Stop on any mismatch. Obtain runtimes and model files through approved software 
 
 ## 5. Use two authorized repositories first
 
+### Register repositories
+
 Choose an approved unsynced private folder for state. The default is ~/.repomind-local. Use an absolute physical path outside all Git checkouts and the tool. The state directory must be owned by you with mode 0700. Registry, SQLite and sidecar files require mode 0600. Avoid symlinks and traversal components. Use distinct physical Git roots separate from the application. Use the same REPOMIND_HOME in every shell. Replace the two example paths with exact Git roots.
 
 ~~~sh
@@ -169,6 +198,6 @@ To stop indexing a repo, remove its alias from the private repos.json when no co
 
 - Sync checks file metadata and rehashes changed candidates. Use --full if timestamps are unreliable. It replaces only changed files and removes missing entries in a transaction. A failed sync rolls back. Changing the embedding digest requires sync --rebuild or fresh state. After upgrading from v0.2 start with a new directory. Never copy old indexes into this checkout.
 - Go declarations produce symbols, syntactic calls and literals. Invalid Go and other languages fall back to line chunks. The map groups paths and symbols by repository. Links are candidate matches on short names and shared literals. They do not resolve types, deployment config, routing or runtime traces.
-- Hybrid retrieval fuses FTS5 BM25 with cosine rankings and expands matching links for up to two hops. Each file contributes at most two excerpts. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
-- Ask checks current source ranges, per-line citations, lexical overlap and backtick quotations. These checks cannot verify meaning. Always open the referenced lines to verify the claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
+- Hybrid retrieval combines FTS5 BM25 with cosine rankings and follows candidate links. Chat uses up to three hops. Each file contributes at most two excerpts. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
+- Ask and chat check current source ranges, paragraph citations, lexical overlap and backtick quotations. Always open the referenced lines to verify a claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
 - Before expanding, test ten known questions including missing features, errors and cross-repo paths. Compare top five hits with source truth. Track first and second sync durations, warm retrieval time with bench, model answer time and memory pressure. Add repos in small batches only after the results are useful.

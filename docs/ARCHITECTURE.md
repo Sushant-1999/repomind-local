@@ -32,7 +32,13 @@ Exact symbol and contract matches supplement FTS5 BM25 and optional cosine ranks
 
 Regular retrieval follows up to two hops. Investigation starts from up to three seeds, visits up to 24 terms and 12 neighbors per chunk, keeps up to eight next candidates per step and stops after at most four steps. It prints candidate links with both source ranges. This is static analysis. It cannot prove deployment, runtime delivery, type resolution or retry behavior.
 
-Selection trims overlapping lines, limits each file to two excerpts and caps formatted evidence at 14,000 UTF-8 bytes. Ask checks that selected line ranges still match local text, requests embedding release before chat, then checks every nonempty answer line for valid citations and source term overlap. Backtick quotes must occur in the cited code or location. These checks do not prove the answer true. Review the numbered excerpts.
+Ranking favors named repositories and symbols, discounts likely tests unless the question asks about them, and boosts matching boundary roles even when both were already search results. Additional occurrences after three hits for one symbol wait behind other candidates unless the question requests a comparison. Architecture questions sample entry points, documentation and boundary roles in the selected repository or up to three explicitly named aliases. Selection trims overlapping lines, limits each file to two excerpts and caps formatted evidence at 14,000 UTF-8 bytes.
+
+## Local chat
+
+`rmind chat` serves the files in `web/` from a foreground loopback server. The browser sends the current question, scope, explanation style and up to three recent turns. Retrieval uses only questions and extracted topic names. Prior answers are untrusted conversational hints, limited to 600 UTF-8 bytes per turn for the model. Chat searches up to two hops, or three for Architecture and Deep dive, and returns up to 12 excerpts. Each query opens its own database connection and checks the registry fingerprint. The server admits one search at a time. The lexical mode returns only source excerpts.
+
+Ask and chat check selected line ranges against the working tree and request embedding release before generation. `answers.py` asks the local model for structured sections, paragraphs and numeric excerpt IDs. It also accepts individually cited lines if the server ignores the response schema. Each retained paragraph needs valid references and a matching term from each cited location or excerpt. Backtick quotes must occur in the cited code or location. Invalid paragraphs are omitted with a warning. If generation fails, chat keeps the available excerpts visible. These checks cannot prove the reasoning or detect all fabricated claims.
 
 ## Costs
 

@@ -71,6 +71,7 @@ def neighbors(db, chunk, scope=None):
 def expand(db, ranks, scope, hops, trail):
     frontier = [i for i, _ in ranks.most_common(3 if trail is not None else 6)]
     visited = set()
+    linked_seeds = Counter()
     for depth in range(1, hops + 1):
         extra = Counter()
         reasons = {}
@@ -78,6 +79,10 @@ def expand(db, ranks, scope, hops, trail):
         for i in frontier:
             for other, kind, term, peer in neighbors(db, i, scope):
                 if other in visited:
+                    # A listener already in the initial semantic results should
+                    # still benefit from a strong matching producer (and vice versa).
+                    if depth == 1 and kind not in ("calls", "defines", "literal"):
+                        linked_seeds[other] = max(linked_seeds[other], min(0.019, ranks[i] * 0.9))
                     if trail is not None and depth == 1 and i < other:
                         trail.append((depth, i, kind, term, peer, other))
                     continue
@@ -91,6 +96,7 @@ def expand(db, ranks, scope, hops, trail):
             ranks[i] += min(0.019, extra[i])
             if trail is not None:
                 trail.append((*reasons[i], i))
+    ranks.update(linked_seeds)
 
 
 def location(db, chunk):
@@ -182,9 +188,72 @@ def verify_claims(answer, hits):
         excerpts = [hits[int(ref)-1] for ref in refs]
         if any(h[4] for h in excerpts):
             anchors = set(re.findall(r"\w{3,}", line.lower())) - {"the", "and", "from", "this", "that", "for"}
-            if not any(anchors.intersection(re.findall(r"\w{3,}", (r+" "+p+" "+body).lower()))
+            if not all(anchors.intersection(re.findall(r"\w{3,}", (r+" "+p+" "+body).lower()))
                        for r, p, _, _, body in excerpts):
                 raise OperationError("Claim lacks a matching source term. Inspect context instead.")
         for quote in re.findall(r"`([^`]+)`", line):
             if not any(quote in body or quote in f"{repo}/{path}" for repo, path, _, _, body in excerpts):
                 raise OperationError("Quoted code missing from cited evidence. Inspect context instead.")
+
+
+def is_test(path):
+    return bool(re.search(r"(^|/)(tests?|__tests__|test_[^/]+)(/|$)|(?:_test|\.test|\.spec)\.", path, re.I))
+
+
+def seed_overview(db, ranks, targets):
+    """Give broad questions entry points even if the word 'architecture' is absent."""
+    for alias in targets:
+        for (i,) in db.execute("""SELECT id FROM chunks WHERE repo=? AND
+                (path IN ('README.md','docs/ARCHITECTURE.md','main.py','index.ts','index.js','main.rs')
+                 OR symbol='main') ORDER BY a,path LIMIT 6""", (alias,)):
+            ranks[i] = max(ranks[i], 0.029)
+        # Sample a few distinct boundary roles in path order. Expansion can then
+        # reach their counterparts when scope permits.
+        seen = set()
+        for i, kind in db.execute("""SELECT c.id,e.kind FROM chunks c JOIN edges e USING(id)
+                WHERE c.repo=? AND e.kind IN ('serves','consumes','produces','requests','writes','reads')
+                ORDER BY c.path,c.a,e.kind LIMIT 128""", (alias,)):
+            if kind not in seen:
+                ranks[i] = max(ranks[i], 0.022)
+                seen.add(kind)
+
+
+def prioritize(db, ranks, question, *, before_expansion):
+    """Prefer relevant application code and retain distinct implementation paths."""
+    if not ranks or re.search(r"\b(tests?|testing|fixtures?|specs?|mocks?)\b|_test\.", question, re.I):
+        return
+    tokens = set(re.findall(r"[\w.-]+", question.lower()))
+    # Batch metadata reads so scoring never fetches all candidate source bodies.
+    ids = list(ranks)
+    for offset in range(0, len(ids), 256):
+        batch = ids[offset:offset+256]
+        slots = ",".join("?" for _ in batch)
+        for i, repo, path, symbol in db.execute(
+                f"SELECT id,repo,path,symbol FROM chunks WHERE id IN ({slots})", batch):
+            if is_test(path):
+                ranks[i] *= 0.28 if before_expansion else 0.35
+            elif before_expansion:
+                if repo.lower() in tokens:
+                    ranks[i] *= 1.8
+                if symbol and symbol.lower() in tokens:
+                    ranks[i] *= 1.3
+
+
+def diverse_rows(db, ranks, question):
+    # When many adapters implement the same method, reserve room for callers,
+    # callees and other files before filling with more copies of that method.
+    repeated, counts = [], Counter()
+    compare = re.search(r"\b(compare|variants|implementations|differences|versus|vs)\b", question, re.I)
+    for i, _ in ranks.most_common():
+        row = db.execute("SELECT repo,path,a,b,body,symbol FROM chunks WHERE id=?", (i,)).fetchone()
+        symbol = row[-1]
+        if (not symbol and re.fullmatch(r"\s*package\s+\w+\s*", row[4])
+                and not re.search(r"\bpackage\b", question, re.I)):
+            continue
+        counts[symbol] += 1
+        if symbol and not compare and counts[symbol] > 3:
+            repeated.append(i)
+        else:
+            yield row[:-1]
+    for i in repeated:
+        yield db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()

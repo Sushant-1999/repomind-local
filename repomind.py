@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 
+import answers
 import evidence
 import localmodel as llm
 from safety import (
@@ -327,7 +328,8 @@ def nearest(rows, query):
     return [i for _,i in heapq.nsmallest(64,scores)]
 
 
-def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, release=False, registry=None):
+def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, release=False,
+             registry=None, overview=()):
     if not question.strip() or len(question.encode()) > 1600:
         raise InputError("Use a question between 1 and 1600 bytes")
     db.execute("BEGIN")
@@ -359,12 +361,13 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
             cursor = db.execute("SELECT id,vec FROM chunks WHERE 1"+scope, params)
             for n,i in enumerate(nearest(cursor, q)):
                 ranks[i] += 1/(60+n)
+        evidence.seed_overview(db, ranks, (repo,) if repo and overview else overview)
+        evidence.prioritize(db, ranks, question, before_expansion=True)
         evidence.expand(db, ranks, repo, hops, trail)
+        evidence.prioritize(db, ranks, question, before_expansion=False)
         if trail is not None:
             trail[:] = list(evidence.explain(db, trail))
-        rows = (db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()
-                for i, _ in ranks.most_common())
-        return evidence.compact(rows, top)
+        return evidence.compact(evidence.diverse_rows(db, ranks, question), top)
     finally:
         db.rollback()
 
@@ -395,10 +398,11 @@ def check_sources(hits, repos):
 def run_search(db, args, repos):
     times = []
     trail = [] if args.cmd == "investigate" else None
+    overview = answers.overview_targets(args.question, args.style, args.repo, repos) if args.cmd == "ask" else ()
     for _ in range(getattr(args, "repeat", 1)):
         start = time.monotonic()
         hits = retrieve(db, args.question, args.lexical, args.repo, args.top, args.hops,
-                        trail=trail, release=args.cmd == "ask", registry=registry_digest(repos))
+                        trail=trail, release=args.cmd == "ask", registry=registry_digest(repos), overview=overview)
         times.append(1000 * (time.monotonic() - start))
         if not hits:
             raise InputError("No hits. Check status, sync or broaden your question.")
@@ -408,16 +412,38 @@ def run_search(db, args, repos):
         print(clean(format_hits(hits, False)))
     elif args.cmd == "ask":
         check_sources(hits, repos)
-        llm.check(chat=True)
         print(clean(format_hits(hits, False)), flush=True)
-        answer = llm.generate(args.question + "\n\n" + format_hits(hits))
-        print(grounded(answer, len(hits), hits))
+        blocks, skipped = answers.explain(args.question, hits, format_hits(hits), args.style)
+        print(answers.render(blocks, skipped))
     else:
         if trail is not None:
             print("Candidate links from indexed evidence" if trail else "No linked evidence found")
             for line in trail:
                 print(clean(line))
         print(clean(format_hits(hits)))
+
+
+def query_chat(state, repos, lexical, request):
+    question, history = request["question"], request["history"]
+    style, repo = request["style"], request["repo"]
+    query = answers.contextual_query(question, history)
+    mode = answers.style_for(question, style)
+    overview = answers.overview_targets(query, mode, repo, repos) if not lexical else ()
+    with closing(open_db(state, lexical)) as db:
+        hits = retrieve(db, query, lexical, repo, top=12, hops=3 if mode in ("architecture", "deep") else 2,
+                        release=not lexical, registry=registry_digest(repos), overview=overview)
+    if not hits:
+        raise InputError("No matching code. Try a specific function, file or topic.")
+    check_sources(hits, repos)
+    result = {"hits": hits, "blocks": [], "skipped": 0}
+    if not lexical:
+        try:
+            result["blocks"], result["skipped"] = answers.explain(
+                question, hits, format_hits(hits), style, history)
+        except OperationError as exc:
+            # The evidence remains useful if chat or validation failed.
+            result["warning"] = str(exc)
+    return result
 
 
 class CLIParser(argparse.ArgumentParser):
@@ -445,6 +471,9 @@ def main():
     graph.add_argument("--top", type=int, choices=range(1, 101), default=20, metavar="N")
     for cmd in ("verify","status","doctor","map"):
         sub.add_parser(cmd)
+    chat = sub.add_parser("chat", help="launch a private chat UI in a local browser")
+    chat.add_argument("--port", type=int, default=0, help="loopback port (default: choose a free port)")
+    chat.add_argument("--no-open", action="store_true", help="print the private URL without opening it")
     add = sub.add_parser("add-repo")
     add.add_argument("alias")
     add.add_argument("path")
@@ -455,6 +484,8 @@ def main():
         search.add_argument("--top",type=int,choices=range(1,21),default=10)
         search.add_argument("--hops", type=int, choices=range(5 if cmd == "investigate" else 3),
                             default=3 if cmd == "investigate" else 1)
+        if cmd == "ask":
+            search.add_argument("--style", choices=answers.STYLES, default="auto")
         if cmd == "bench":
             search.add_argument("--repeat", type=int, choices=range(1, 21), default=1, metavar="N")
     a = p.parse_args()
@@ -492,6 +523,10 @@ def main():
         raise InputError("Unknown repository alias. Check status")
     if a.cmd == "ask" and a.lexical:
         raise InputError("Use context for offline search or sync the hybrid index for ask")
+    if a.cmd == "chat":
+        import chat_server
+        chat_server.serve(state, repos, a.lexical, a.port, not a.no_open, query_chat)
+        return
     with closing(open_db(state,a.lexical)) as db:
         if a.cmd == "sync":
             if (not 1 <= a.runs <= 100 or (a.runs > 1 and (not a.interval or a.rebuild))

@@ -27,3 +27,10 @@
 !/tests/test_pipeline.py
 !/benchmark.py
 !/office-setup.sh
+!/answers.py
+!/chat_server.py
+!/web/
+!/web/index.html
+!/web/chat.css
+!/web/chat.js
+!/tests/test_chat.py

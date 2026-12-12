@@ -89,17 +89,19 @@ class ModelTest(unittest.TestCase):
         for msg in ({}, {"done": False}, {"done": True, "message": {"content": 42}},
                     {"done": True, "message": {"content": "ok"}, "done_reason": "length"}):
             with patch.object(lm, "api", return_value=msg), self.assertRaises(OperationError):
-                lm.generate("hello")
+                lm.generate("hello", system="test", schema={"type": "object"})
         self.reply(b'{"done":true,"message":{"content":"answer [1]"}}')
-        self.assertEqual(lm.generate("hello"), "answer [1]")
+        self.assertEqual(lm.generate("hello", system="test", schema={"type": "object"}), "answer [1]")
         payload = json.loads(self.conn.request.call_args.args[2])
         self.assertEqual(payload["options"]["num_ctx"], 16384)
+        self.assertEqual(payload["format"], {"type": "object"})
+        self.assertEqual(payload["options"]["num_predict"], 2200)
         self.assertFalse(payload["stream"])
 
     def test_chat_requests_final_answer_and_ignores_thinking(self):
         self.reply(b'{"model":"gemma4:12b","done":true,"done_reason":"stop",'
                    b'"message":{"role":"assistant","thinking":"private-marker","content":"OK [1]"}}')
-        self.assertEqual(lm.generate("question"), "OK [1]")
+        self.assertEqual(lm.generate("question", system="test", schema={"type": "object"}), "OK [1]")
         payload = json.loads(self.conn.request.call_args.args[2])
         self.assertIs(payload["think"], False)
         self.assertEqual(payload["keep_alive"], 0)
@@ -121,7 +123,7 @@ class ModelTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 response = {"done": True, "message": message, **fields}
                 with patch.object(lm, "api", return_value=response), self.assertRaises(OperationError) as err:
-                    lm.generate("private-marker")
+                    lm.generate("private-marker", system="test", schema={"type": "object"})
                 self.assertIn(reason, str(err.exception))
                 self.assertNotIn("private-marker", str(err.exception))
 

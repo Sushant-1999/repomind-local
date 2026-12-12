@@ -52,3 +52,7 @@ python3 -E -s -B benchmark.py --files-per-repo 1600
 It creates two private temporary Git checkouts with 3,200 small Go files in total. It times the initial sync, a no-edit sync, a one-file edit and 20 warm lexical queries after one warm-up. It checks file counts, index consistency and recovery of both aliases in the top five. Results depend on local load and filesystem caching. Real inference and production repository behavior require separate evaluation.
 
 For a private existing index, opening the database upgrades its schema. Run sync before searching. Use the same global mode flag on sync, verify and queries. Rebuild replaces only the chosen index, including its model identity, after a successful full pass. For unrecoverable corruption, preserve the original according to retention policy and register roots in a fresh private state directory.
+
+## Chat checks
+
+The offline suite sends HTTP requests through in-memory streams and uses simulated model responses. It checks access controls, stale evidence, follow-ups, ranking, scope, formatting and partial answers. For a manual browser check with disposable registered fixtures, run `./rmind --lexical chat` after a lexical sync. Confirm that a search opens a source excerpt, a scope change starts a fresh conversation and a reload clears the chat list. Stop the listener with Ctrl+C. Use synthetic inputs for model evaluation. Confirm that a valid citation opens the correct lines and that the explanation distinguishes candidate links from runtime guarantees.

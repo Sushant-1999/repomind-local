@@ -204,3 +204,49 @@ class PipelineTest(unittest.TestCase):
         trail = []
         rm.retrieve(self.db, "order.ready", True, trail=trail)
         self.assertTrue(any("order.ready" in step and "consumes" in step for step in trail))
+
+    def test_chat_scoping_followup_and_stale_evidence(self):
+        self.sync()
+        request = dict(repo="orders", style="auto", question="Who calls it?",
+                       history=[dict(question="Explain CreateOrder", summary="Notify")])
+        with patch.object(rm.llm, "api", side_effect=AssertionError("no inference")):
+            result = rm.query_chat(self.state, self.repos, True, request)
+            self.assertEqual({h[0] for h in result["hits"]}, {"orders"})
+            self.assertFalse(result["blocks"])
+            self.first.write_text("package api\n")
+            with self.assertRaises(rm.OperationError):
+                rm.query_chat(self.state, self.repos, True, request)
+
+    def test_chat_hybrid_flow_and_overview(self):
+        self.track("orders", "README.md", "Start by creating an order.")
+        self.track("orders", "main.go", "package main\nfunc main(){}")
+        self.track("orders", "fake_test.go", "package api\nfunc TestOrder(){CreateOrder()}")
+        vector = struct.pack("<ff", 0, 1)
+        with closing(rm.open_db(self.state, False)) as db, patch.object(rm.llm, "check", return_value="v1"), \
+                patch.object(rm.llm, "embed", side_effect=lambda batch, **kwargs: [vector]*len(batch)), \
+                patch.object(rm.llm, "chat", return_value='{"blocks":[{"section":"Answer",'
+                    '"text":"CreateOrder publishes an event.","sources":[1]}]}') as chat:
+            rm.sync(db, self.repos, self.state, False)
+            request = dict(repo=None, style="auto", question="Explain CreateOrder", history=[])
+            result = rm.query_chat(self.state, self.repos, False, request)
+            self.assertEqual(result["blocks"][0]["sources"], [1])
+            self.assertEqual([h[0] for h in result["hits"][:2]], ["orders", "fulfillment"])
+            self.assertIn("Ship", result["hits"][1][-1])
+            chat.side_effect = rm.OperationError("Unavailable")
+            result = rm.query_chat(self.state, self.repos, False,
+                                   request | dict(repo="orders", question="Architecture overview"))
+            self.assertEqual(result["warning"], "Unavailable")
+            self.assertEqual({h[0] for h in result["hits"]}, {"orders"})
+            self.assertEqual({h[1] for h in result["hits"][:3]}, {"README.md", "main.go", "api/create.go"})
+
+    def test_repeated_implementations_leave_room_for_caller(self):
+        for i in range(5):
+            self.track("orders", f"adapters/item{i}.py", "def Convert(value): return value")
+        self.track("orders", "entry.py", "def Start(value): return Convert(value)")
+        self.track("orders", "test_convert.py", "def test_example(): assert Convert(2) == 2")
+        self.sync()
+        regular = rm.retrieve(self.db, "Convert", True, top=4)
+        self.assertIn("entry.py", {h[1] for h in regular})
+        self.assertNotIn("test_convert.py", {h[1] for h in regular})
+        comparison = rm.retrieve(self.db, "Compare Convert implementations", True, top=5)
+        self.assertEqual(sum(h[1].startswith("adapters/") for h in comparison), 5)

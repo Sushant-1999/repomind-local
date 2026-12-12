@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 files=(.gitignore README.md rmind setup.sh office-setup.sh demo.sh publish.sh repomind.py localmodel.py engine/main.go engine/main_test.go tests/test_local.py
+       answers.py chat_server.py web/index.html web/chat.css web/chat.js tests/test_chat.py
        AGENTS.md python.sh safety.py evidence.py benchmark.py tests/test_foundation.py tests/test_model.py tests/test_pipeline.py docs/ARCHITECTURE.md
        docs/BASELINE_AUDIT.md docs/DEVELOPMENT.md docs/ROADMAP.md docs/SECURITY.md)
 if [[ -n "$(git rev-parse --show-toplevel 2>/dev/null || true)" || -e .git ]]; then
@@ -12,7 +13,7 @@ fi
 for f in "${files[@]}"; do
   [[ -f "$f" && ! -L "$f" ]] || { echo "Missing file or symlink: $f"; exit 1; }
 done
-[[ ! -L engine && ! -L tests && ! -L docs ]] || exit 1
+[[ ! -L engine && ! -L tests && ! -L docs && ! -L web ]] || exit 1
 if [[ "${1:-}" == "--preview" ]]; then
   printf '%s\n' "${files[@]}"
   exit 0
