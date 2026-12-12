@@ -159,21 +159,44 @@ def write_registry(state, repos):
         os.replace(stream.name, state / "repos.json")
 
 
-def git(root, *args):
+def git(root, *args, output=subprocess.PIPE):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1")
     try:
-        return subprocess.check_output(
+        return subprocess.run(
             ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
              "-c", "core.hooksPath=" + os.devnull, "-C", str(root), *args],
-            cwd=BASE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=60)
+            cwd=BASE, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+            env=env, timeout=60, check=True).stdout
     except FileNotFoundError as exc:
         raise OperationError("Git is required. Check PATH") from exc
     except subprocess.TimeoutExpired as exc:
         raise OperationError("Git exceeded 60 seconds. Check the local checkout") from exc
     except subprocess.CalledProcessError as exc:
         raise OperationError("Git failed. Check checkout ownership, permissions and index") from exc
+
+
+def tracked_paths(root, state):
+    """Spool Git output privately so its timeout excludes parsing and inference."""
+    with tempfile.TemporaryFile(dir=state) as stream:
+        git(root, "ls-files", "-z", output=stream)
+        stream.seek(0)
+        tail = b""
+        previous = b""
+        while block := stream.read(65536):
+            paths = (tail + block).split(b"\0")
+            tail = paths.pop()
+            if len(tail) > 65536:
+                raise OperationError("Overlong Git index path")
+            for raw in paths:
+                if raw < previous:
+                    raise OperationError("Unexpected Git path order. Check the index")
+                if raw != previous:
+                    yield os.fsdecode(raw)
+                previous = raw
+        if tail:
+            raise OperationError("Truncated Git path listing")
 
 
 def validate(root, state):
@@ -197,7 +220,7 @@ def engine_available():
     return True
 
 
-def read_source(root, path, limit):
+def read_source(root, path, limit, *, metadata=False):
     """Walk from an open root, refusing links even if entries change during sync."""
     if path.is_absolute() or ".." in path.parts or not path.name:
         return None
@@ -210,6 +233,8 @@ def read_source(root, path, limit):
         info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
             return None
+        if metadata:
+            return repr((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
         with os.fdopen(os.open(path.name, FILE_FLAGS, dir_fd=directory), "rb") as stream:
             info = os.fstat(stream.fileno())
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:

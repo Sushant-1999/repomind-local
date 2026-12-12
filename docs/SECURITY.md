@@ -23,3 +23,11 @@ Indexes, journals, backups and vectors contain sensitive plaintext or derived in
 CLI errors avoid raw exceptions, Git stderr, argument values and model payloads. Progress includes validated aliases. Explicit results can contain paths, snippets and sensitive answers. Protect terminal scrollback, histories, process arguments, logs and screenshots. Use synthetic examples for reports. If a secret is indexed, stop querying, secure the state and backups, follow incident procedures and rebuild from reviewed inputs.
 
 The one-time publish.sh script is a separate, network-capable release tool. It is never part of setup, indexing or offline verification. Do not run it on a managed device or against private data.
+
+## Index and model safeguards
+
+- Git path output is spooled in a temporary private file in the state directory. Sync trusts local metadata on its fast path. Rehash with `sync --full` after restores or on filesystems with coarse timestamps. After changing filters or analyzer versions run sync for each used index.
+- Queries require a registry fingerprint matching the last successful sync. This protects against stale alias mappings. Indexed results may still be stale after ordinary worktree edits. Ask rereads selected ranges before sending them to local chat.
+- The Ollama client permits only tags, embed and chat. It uses a five-second connect timeout and socket timeouts of 10, 180 and 600 seconds respectively. It checks elapsed time between reads. These are not hard process deadlines. Response bodies are capped at 2 MiB, 8 MiB and 512 KiB respectively. JSON and model output are untrusted. There is no redirect, remote fallback or automatic retry. Ctrl-C closes the connection. The server controls actual cancellation and model unloading.
+- Ask requests zero keep-alive for the query embedding and chat. Sync requests a short two-minute embedding keep-alive. Configure the approved local server for one loaded model and one parallel request. Client settings alone cannot enforce server behavior.
+- Foreground repeat sync is opt-in and stops after the requested number of runs, on failure, on registry change or on interruption. No scheduled system job is created.
