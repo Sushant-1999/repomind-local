@@ -1,0 +1,190 @@
+"""Static, line-addressable evidence. No inferred link implies runtime wiring."""
+from collections import Counter
+import re
+
+from safety import OperationError
+
+# Search in both directions for impact analysis. Prefer explicit roles to
+# short-name or shared-string matches.
+PAIRS = (("produces", "consumes"), ("requests", "serves"), ("writes", "reads"),
+         ("sets", "config"), ("requires", "module"), ("calls", "defines"), ("literal", "literal"))
+PEER = {a: b for pair in PAIRS for a, b in (pair, pair[::-1])}
+ROLE = {"send": "produces", "emit": "produces", "publish": "produces",
+        "subscribe": "consumes", "listen": "consumes", "consume": "consumes",
+        "handlefunc": "serves", "route": "serves", "getenv": "config", "setenv": "sets"}
+DB_TERM = re.compile(r"\b(from|join|update|insert\s+into|delete\s+from)\s+([\w.]+)", re.I)
+CALL = re.compile(r"""\b(\w+)\s*\(\s*["'`]([^"'`\n]{1,160})["'`]""")
+DEF = re.compile(r"(?m)^\s*(?:async\s+)?(?:def|class|function|func)\s+(\w+)")
+
+
+def facts(text, info, start, end):
+    result = set()
+    if "Facts" in info:
+        for item in info["Facts"] or ():
+            term = item["Term"]
+            if start <= item["Line"] <= end and term.isprintable():
+                result.add((item["Kind"], term))
+                if item["Kind"] == "symbol":
+                    result.add(("defines", term.rsplit(".", 1)[-1]))
+    else:
+        if info.get("Name") and info["Name"] in text:
+            result.add(("defines", info["Name"]))
+        result.update(("calls", c) for c in info.get("Calls") or () if c in text)
+        result.update(("defines", name) for name in DEF.findall(text))
+        for name, arg in CALL.findall(text):
+            if name.lower() in ROLE:
+                result.add((ROLE[name.lower()], arg))
+        for name in re.findall(r"\b([A-Za-z_]\w*)\s*\(", text):
+            if ("defines", name) not in result and name not in {"if", "for", "while", "switch"}:
+                result.add(("calls", name))
+    if re.search(r"\b(select|update|insert|delete)\b", text, re.I):
+        for action, table in DB_TERM.findall(text):
+            result.add(("reads" if action.lower() in ("from", "join") else "writes", table))
+    for kind, term in tuple(result):
+        if kind == "imports":
+            parts = term.split("/")
+            for n in range(1, min(12, len(parts)) + 1):
+                result.add(("requires", "/".join(parts[:n])))
+    return result
+
+
+def neighbors(db, chunk, scope=None):
+    terms = db.execute("""SELECT kind,term FROM edges WHERE id=? AND kind IN
+        ('produces','consumes','serves','requests','reads','writes','sets','config','calls','defines','literal','requires','module')
+        ORDER BY CASE WHEN kind='literal' THEN 2 WHEN kind IN ('calls','defines') THEN 1 ELSE 0 END,
+                 kind,term LIMIT 24""", (chunk,))
+    seen = {chunk}
+    for kind, term in terms:
+        peer = PEER[kind]
+        rows = db.execute("""SELECT e.id FROM edges e JOIN chunks c ON e.id=c.id
+            WHERE e.term=? AND e.kind=? AND (? IS NULL OR c.repo=?) AND e.id!=?
+            ORDER BY e.id LIMIT 12""", (term, peer, scope, scope, chunk))
+        for (other,) in rows:
+            if other in seen:
+                continue
+            seen.add(other)
+            yield other, kind, term, peer
+            if len(seen) == 13:
+                return
+
+
+def expand(db, ranks, scope, hops, trail):
+    frontier = [i for i, _ in ranks.most_common(3 if trail is not None else 6)]
+    visited = set()
+    for depth in range(1, hops + 1):
+        extra = Counter()
+        reasons = {}
+        visited.update(frontier)
+        for i in frontier:
+            for other, kind, term, peer in neighbors(db, i, scope):
+                if other in visited:
+                    if trail is not None and depth == 1 and i < other:
+                        trail.append((depth, i, kind, term, peer, other))
+                    continue
+                strength = 0.55 if kind == "literal" else 0.75 if kind in ("calls", "defines") else 0.9
+                extra[other] += ranks[i] * strength
+                reasons.setdefault(other, (depth, i, kind, term, peer))
+        frontier = [i for i, _ in extra.most_common(8)]
+        if not frontier:
+            break
+        for i in frontier:
+            ranks[i] += min(0.019, extra[i])
+            if trail is not None:
+                trail.append((*reasons[i], i))
+
+
+def location(db, chunk):
+    repo, path, a, b = db.execute("SELECT repo,path,a,b FROM chunks WHERE id=?", (chunk,)).fetchone()
+    return f"{repo}/{path}:{a}-{b}"
+
+
+def explain(db, trail):
+    for depth, src, kind, term, peer, dst in trail:
+        yield f"Step {depth}  {location(db, src)} ({kind} {term}) ↔ {location(db, dst)} ({peer})"
+
+
+def graph(db, term, scope, limit):
+    rows = db.execute("""SELECT e.id,e.kind FROM edges e JOIN chunks c ON e.id=c.id
+        WHERE term=? AND (? IS NULL OR c.repo=?) ORDER BY c.repo,c.path,c.a,e.kind LIMIT ?""",
+        (term, scope, scope, limit))
+    for chunk, kind in rows:
+        yield f"{location(db, chunk)}  {kind}  {term}"
+
+
+def overview(db, repo, *, cross_repo=True):
+    yield repo
+    for folder, files, symbols in db.execute("""
+        SELECT CASE WHEN instr(path,'/')=0 THEN '.' ELSE substr(path,1,instr(path,'/')-1) END,
+               count(DISTINCT path),count(DISTINCT nullif(symbol,''))
+        FROM chunks WHERE repo=? GROUP BY 1 ORDER BY 2 DESC,1 LIMIT 30""", (repo,)):
+        yield f"  {folder}  {files} files, {symbols} symbols"
+    for kind, count in db.execute("""SELECT kind,count(DISTINCT term) FROM edges JOIN chunks USING(id)
+            WHERE repo=? AND kind NOT IN ('literal','calls','selector','symbol','requires')
+            GROUP BY kind ORDER BY kind""", (repo,)):
+        yield f"  {kind} ({count} distinct)"
+        for chunk, term in db.execute("""SELECT id,term FROM edges JOIN chunks USING(id)
+                WHERE repo=? AND kind=? ORDER BY path,a,term LIMIT 3""", (repo, kind)):
+            yield f"    {term}  {location(db, chunk)}"
+
+
+    if cross_repo:
+        for kind, peer in PAIRS[:5]:
+            rows = db.execute("""SELECT x.id,x.term,y.id FROM edges x JOIN chunks a ON x.id=a.id
+                JOIN edges y ON x.term=y.term JOIN chunks b ON y.id=b.id
+                WHERE a.repo=? AND b.repo!=a.repo AND x.kind=? AND y.kind=?
+                LIMIT 3""", (repo, kind, peer))
+            for src, term, dst in rows:
+                yield f"  Candidate {kind} {term} at {location(db, src)} ↔ {peer} at {location(db, dst)}"
+
+
+def compact(rows, top, budget=14000):
+    hits = []
+    counts = Counter()
+    for repo, path, a, b, body in rows:
+        if counts[repo, path] >= 2:
+            continue
+        # Trim overlap from lower-ranked chunks while preserving physical lines.
+        lines = body.split("\n")
+        for r, p, lo, hi, _ in hits:
+            if (r, p) != (repo, path) or hi < a or lo > b:
+                continue
+            if lo <= a:
+                lines = lines[hi - a + 1:]
+                a = hi + 1
+            else:
+                lines = lines[:lo - a]
+                b = lo - 1
+        body = "\n".join(lines)
+        if not body.strip():
+            continue
+        size = len(f"[{len(hits)+1}] {repo}/{path}:{a}-{b}\n{body}\n\n".encode())
+        if size > budget:
+            continue
+        hits.append((repo, path, a, b, body))
+        budget -= size
+        counts[repo, path] += 1
+        if len(hits) >= top:
+            break
+    return hits
+
+
+def verify_claims(answer, hits):
+    """Reject uncited lines and invented code quotes. This cannot prove entailment."""
+    if not answer.strip():
+        raise OperationError("Empty answer. Inspect context instead")
+    for line in answer.splitlines():
+        if not line.strip():
+            continue
+        refs = re.findall(r"\[([0-9]+)\]", line)
+        if (not refs or not re.search(r"\[[0-9]+\][.!?]?\s*$", line)
+                or any(len(ref) > 3 or not 1 <= int(ref) <= len(hits) for ref in refs)):
+            raise OperationError("Missing or invalid citation numbers. Inspect context instead.")
+        excerpts = [hits[int(ref)-1] for ref in refs]
+        if any(h[4] for h in excerpts):
+            anchors = set(re.findall(r"\w{3,}", line.lower())) - {"the", "and", "from", "this", "that", "for"}
+            if not any(anchors.intersection(re.findall(r"\w{3,}", (r+" "+p+" "+body).lower()))
+                       for r, p, _, _, body in excerpts):
+                raise OperationError("Claim lacks a matching source term. Inspect context instead.")
+        for quote in re.findall(r"`([^`]+)`", line):
+            if not any(quote in body or quote in f"{repo}/{path}" for repo, path, _, _, body in excerpts):
+                raise OperationError("Quoted code missing from cited evidence. Inspect context instead.")

@@ -224,7 +224,7 @@ class FoundationTest(unittest.TestCase):
     def test_git_failures_and_invalid_arguments_are_redacted(self):
         for error in (subprocess.TimeoutExpired("private-marker", 60),
                       subprocess.CalledProcessError(1, "private-marker", stderr=b"private-marker")):
-            with patch.object(subprocess, "check_output", side_effect=error):
+            with patch.object(subprocess, "run", side_effect=error):
                 self.assertNotIn("private-marker", self.run_cli("add-repo", "demo", self.repo, code=1))
         self.assertNotIn("private-marker", self.run_cli("context", "--private-marker", code=2))
 
@@ -241,3 +241,46 @@ class FoundationTest(unittest.TestCase):
         result = subprocess.run(cmd, capture_output=True, env=env)
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"Python 3.12+", result.stderr)
+
+    def test_registry_change_blocks_stale_index(self):
+        self.track(self.repo, "demo.py", "def bake(): pass")
+        self.register()
+        self.run_cli("--lexical", "sync")
+        other = self.base / "other"
+        rm.git(self.base, "init", "-q", "--template=", str(other))
+        self.run_cli("add-repo", "other", other)
+        for args in (("context", "bake"), ("graph", "bake"), ("overview",), ("map",)):
+            self.assertIn("sync", self.run_cli("--lexical", *args, code=2))
+        self.run_cli("--lexical", "sync")
+        self.assertIn("demo.py", self.run_cli("--lexical", "context", "bake"))
+
+    def test_repeat_sync_and_benchmark(self):
+        self.track(self.repo, "demo.py", "def bake(): pass")
+        self.register()
+        self.run_cli("--lexical", "sync", "--runs", 3, code=2)
+        self.run_cli("--lexical", "sync", "--runs", 3, "--interval", 1, code=2)
+        with patch.object(rm.time, "sleep") as sleep:
+            result = self.run_cli("--lexical", "sync", "--runs", 2, "--interval", 30)
+            sleep.assert_called_once_with(30)
+        self.assertEqual(result.count("Sync committed."), 2)
+        self.assertIn("3 retrievals", self.run_cli("--lexical", "bench", "bake", "--repeat", 3))
+
+    def test_mock_hybrid_ask_and_stale_source(self):
+        file = self.track(self.repo, "demo.py", "def bake(): pass")
+        self.register()
+        def response(route, payload=None):
+            if route == "tags":
+                return {"models": [{"name": name, "digest": "v1"} for name in (rm.llm.EMBED, rm.llm.CHAT)]}
+            if route == "embed":
+                return {"embeddings": [[1, 0] for _ in payload["input"]]}
+            return {"done": True, "message": {"content": "Defines `bake` [1]"}}
+        with patch.object(rm.llm, "api", side_effect=response) as model:
+            self.run_cli("sync")
+            self.assertIn("Defines `bake` [1]", self.run_cli("ask", "bake"))
+            self.assertEqual(model.call_args_list[-3].args[1]["keep_alive"], 0)
+            self.assertEqual(model.call_args.args[0], "chat")
+            self.assertIn("demo/demo.py:1", model.call_args.args[1]["messages"][-1]["content"])
+            file.write_text("def changed(): pass")
+            model.reset_mock()
+            self.assertIn("changed", self.run_cli("ask", "bake", code=1))
+            self.assertNotIn("chat", [call.args[0] for call in model.call_args_list])

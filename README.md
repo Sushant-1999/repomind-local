@@ -13,6 +13,23 @@ With Git, Python 3.12+ with SQLite FTS5 and Go installed, run these commands in 
 
 The default demo is offline. No model installation or account is required. See the [development guide](docs/DEVELOPMENT.md), [security boundaries](docs/SECURITY.md), [architecture](docs/ARCHITECTURE.md), [baseline audit](docs/BASELINE_AUDIT.md) and [roadmap](docs/ROADMAP.md).
 
+## Explore an index
+
+After registering roots, run sync for each mode you use. Existing PR 01 databases upgrade on open and need a new sync. The following examples use the names from the temporary demo. Replace them with terms in your own authorized index. The demo deletes its temporary state on exit.
+
+~~~sh
+./rmind --lexical sync
+./rmind --lexical verify
+./rmind --lexical overview
+./rmind --lexical graph 'bread.ready'
+./rmind --lexical investigate 'DispatchBread' --hops 3
+./rmind --lexical bench 'DispatchBread' --repeat 5
+~~~
+
+Use `--repo ALIAS` to scope overview, graph, investigation or retrieval. Graph shows exact term roles. Investigation follows candidate links for up to four steps. Overview summarizes directories and samples cross-repository links. Confirm them against the displayed source ranges.
+
+Use `sync --full` to rehash all eligible files or `sync --rebuild` to replace the selected index transactionally. For optional foreground automation, `./rmind --lexical sync --runs 3 --interval 60` runs three times with a minute between completed runs. It stops on errors or Ctrl-C. Run `python3 -E -s -B benchmark.py` for a separate synthetic workload.
+
 ## 1. Prepare a personal Mac
 
 Use a fresh directory outside any Git repo. Review the scripts first. Dependencies are Git, Python 3.12+ with SQLite FTS5, Go 1.22+ for the analyzer and fast scorer, and optionally Ollama for semantic search and answers. GitHub CLI is only needed to publish. If Homebrew is already installed, the following installs tools and downloads software over the internet. Skip existing tools as appropriate.
@@ -118,12 +135,12 @@ The --lexical option uses a separate database without contacting Ollama. For the
 
 Repeat sync after local changes. It never fetches, pulls, edits code, or executes indexed code. The tool reads tracked working-tree files including uncommitted changes. It skips untracked files, symlinks, hidden paths, common dependency directories, several credential patterns, files over 250 KB, binary text and lines over 3,000 characters. The extension allowlist is in repomind.py. Review it before adding repos. Detection is incomplete. Avoid sensitive questions in shell history. Check local output, backups, retention rules and terminal logs.
 
-To stop indexing a repo, remove its alias from the private repos.json when no command is running and sync each previously used index. For the last repo, retire the state directory according to retention policy. Source excerpts, paths, vectors, metadata, SQLite journals and backups can persist in plaintext. Deleting a row does not securely erase it. Keep this data off Git and personal services.
+To stop indexing a repo, remove its alias from the private repos.json when no command is running and sync each previously used index. For the last repo, retire the state directory according to retention policy. Source excerpts, paths, vectors, metadata, SQLite journals and backups can persist in plaintext. Deleting a row does not securely erase it. Keep this data off Git and personal services. Search requires a sync after registry changes.
 
 ## Retrieval and evaluation
 
-- Each sync reads eligible files and hashes them. It replaces only changed files and removes missing entries in a transaction. A failed sync rolls back. Changing the embedding digest requires a fresh index. After upgrading from v0.2 start with a new directory. Never copy old indexes into this checkout.
+- Sync checks file metadata and rehashes changed candidates. Use --full if timestamps are unreliable. It replaces only changed files and removes missing entries in a transaction. A failed sync rolls back. Changing the embedding digest requires sync --rebuild or fresh state. After upgrading from v0.2 start with a new directory. Never copy old indexes into this checkout.
 - Go declarations produce symbols, syntactic calls and literals. Invalid Go and other languages fall back to line chunks. The map groups paths and symbols by repository. Links are candidate matches on short names and shared literals. They do not resolve types, deployment config, routing or runtime traces.
 - Hybrid retrieval fuses FTS5 BM25 with cosine rankings and expands matching links for up to two hops. Each file contributes at most two excerpts. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
-- The answer layer checks citation number bounds only. Always open the referenced lines to verify the claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
+- Ask checks current source ranges, per-line citations, lexical overlap and backtick quotations. These checks cannot verify meaning. Always open the referenced lines to verify the claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
 - Before expanding, test ten known questions including missing features, errors and cross-repo paths. Compare top five hits with source truth. Track first and second sync durations, warm retrieval time with bench, model answer time and memory pressure. Add repos in small batches only after the results are useful.

@@ -22,3 +22,7 @@
 !/docs/DEVELOPMENT.md
 !/docs/ROADMAP.md
 !/docs/SECURITY.md
+!/tests/test_model.py
+!/evidence.py
+!/tests/test_pipeline.py
+!/benchmark.py

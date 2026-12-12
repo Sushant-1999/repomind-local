@@ -10,7 +10,7 @@ git diff --check
 git status --short --branch --ignored --untracked-files=all
 ```
 
-Setup checks Python, runs both Go tests, builds .build/engine, probes FTS5 and runs unittest discovery. The demo registers two temporary repositories, syncs twice and checks the producer and listener paths. Confirm zero changed files on the second pass. Both scripts use private temporary fixtures for tests. Never pass `--models` for offline verification.
+Setup checks Python, runs all Go tests, builds .build/engine, probes FTS5 and runs unittest discovery. The demo registers two temporary repositories, syncs twice and checks the producer and listener paths. Confirm zero changed files on the second pass. Both scripts use private temporary fixtures for tests. Never pass `--models` for offline verification.
 
 To isolate a failure, run the individual suites.
 
@@ -38,3 +38,17 @@ The registry is a UTF-8 JSON object up to 1 MiB. Keys start with an ASCII letter
 | 130 | Keyboard interrupt during CLI execution |
 
 A sync is complete when the transaction commits. Progress output alone does not establish a commit. After interruption, inspect status and rerun sync. To diagnose a failure, start with lexical doctor, verify state permissions and check out the exact root locally. Never paste private diagnostics into a public issue.
+
+## Continuation branch checks
+
+The Go suite now contains four tests. The Python suite covers simulated HTTP responses, migration rollback, metadata skips, cache reuse, graph scope, investigations, evidence checks, repeat sync and mock hybrid chat. The module/route integration case requires the Go helper. Doctor reports the active engine and version details.
+
+The expanded demo checks both unchanged counts, index health, graph roles, investigation and retrieval. Run the larger deterministic fixture separately.
+
+```sh
+python3 -E -s -B benchmark.py --files-per-repo 1600
+```
+
+It creates two private temporary Git checkouts with 3,200 small Go files in total. It times the initial sync, a no-edit sync, a one-file edit and 20 warm lexical queries after one warm-up. It checks file counts, index consistency and recovery of both aliases in the top five. Results depend on local load and filesystem caching. Real inference and production repository behavior require separate evaluation.
+
+For a private existing index, opening the database upgrades its schema. Run sync before searching. Use the same global mode flag on sync, verify and queries. Rebuild replaces only the chosen index, including its model identity, after a successful full pass. For unrecoverable corruption, preserve the original according to retention policy and register roots in a fresh private state directory.

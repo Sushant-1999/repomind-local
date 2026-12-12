@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 files=(.gitignore README.md rmind setup.sh demo.sh publish.sh repomind.py localmodel.py engine/main.go engine/main_test.go tests/test_local.py
-       AGENTS.md python.sh safety.py tests/test_foundation.py docs/ARCHITECTURE.md
+       AGENTS.md python.sh safety.py evidence.py benchmark.py tests/test_foundation.py tests/test_model.py tests/test_pipeline.py docs/ARCHITECTURE.md
        docs/BASELINE_AUDIT.md docs/DEVELOPMENT.md docs/ROADMAP.md docs/SECURITY.md)
 if [[ -n "$(git rev-parse --show-toplevel 2>/dev/null || true)" || -e .git ]]; then
   echo "Run once in a fresh extracted directory outside any Git repository." >&2

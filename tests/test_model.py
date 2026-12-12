@@ -1,0 +1,97 @@
+import http.client
+from io import BytesIO
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+import localmodel as lm
+from safety import OperationError
+
+
+class ModelTest(unittest.TestCase):
+    def setUp(self):
+        self.factory = self.enterContext(patch.object(http.client, "HTTPConnection"))
+        self.conn = self.factory.return_value
+
+    def reply(self, body, status=200, length=None, mime="application/json"):
+        data = f"HTTP/1.1 {status} Test\r\nContent-Type: {mime}\r\n"
+        if length is not None:
+            data += f"Content-Length: {length}\r\n"
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(data.encode() + b"\r\n" + body)
+        reply = http.client.HTTPResponse(sock)
+        reply.begin()
+        self.conn.getresponse.return_value = reply
+
+    def test_fixed_endpoint_and_local_inventory(self):
+        body = json.dumps({"models": [{"name": tag, "digest": "id"} for tag in (lm.CHAT, lm.EMBED)]}).encode()
+        self.reply(body, length=len(body))
+        self.assertEqual(lm.check(chat=True), "id")
+        self.factory.assert_called_once_with("127.0.0.1", 11434, timeout=5)
+        self.assertEqual(self.conn.request.call_args.args[:2], ("GET", "/api/tags"))
+        self.conn.close.assert_called_once()
+
+    def test_redirect_errors_and_redaction(self):
+        for status in (301, 307, 400, 404, 500, 503):
+            self.reply(b"private-marker", status)
+            with self.assertRaises(OperationError) as error:
+                lm.api("tags")
+            self.assertNotIn("private-marker", str(error.exception))
+        self.assertEqual(self.conn.request.call_count, 6)
+
+    def test_protocol_errors(self):
+        for value in (b'{"models":1,"models":[]}', b'{"error":"private-marker"}',
+                      b'{"data":NaN}', b"[]", b"\xff", b"{"):
+            self.reply(value)
+            with self.assertRaises(OperationError):
+                lm.api("tags")
+        for length in (1, 4, -1, 9999999):
+            self.reply(b"{}", length=length)
+            with self.assertRaises(OperationError):
+                lm.api("tags")
+        self.reply(b"{}", mime="text/html")
+        with self.assertRaises(OperationError):
+            lm.api("tags")
+
+    def test_unannounced_oversized_response(self):
+        self.reply(b"{}     ")
+        with patch.dict(lm.LIMITS, tags=(4, 10)), self.assertRaises(OperationError):
+            lm.api("tags")
+
+    def test_timeout_and_interrupt_close_connection(self):
+        for error in (TimeoutError(), ConnectionResetError(), KeyboardInterrupt()):
+            self.conn.getresponse.side_effect = error
+            with self.assertRaises(KeyboardInterrupt if isinstance(error, KeyboardInterrupt) else OperationError):
+                lm.api("tags")
+        self.assertEqual(self.conn.close.call_count, 3)
+
+    def test_inventory_validation(self):
+        item = {"name": lm.EMBED, "digest": "id"}
+        for models in (None, [], [None], [item, item], [dict(item, remote_model="cloud")],
+                       [dict(item, digest=False)]):
+            with patch.object(lm, "api", return_value={"models": models}), self.assertRaises(OperationError):
+                lm.check()
+
+    def test_embedding_limits_and_normalization(self):
+        for vectors in ([[1], [1, 2]], [[False], [1]], [[None], [1]], [[], []]):
+            with patch.object(lm, "api", return_value={"embeddings": vectors}), self.assertRaises(OperationError):
+                lm.embed(["a", "b"])
+        for inputs in (["a"]*17, [], [" "], ["a" * 600000]):
+            with self.assertRaises(OperationError):
+                lm.embed(inputs)
+        self.factory.assert_not_called()
+        self.reply(b'{"embeddings":[[3,4]]}')
+        value = lm.embed(["a"], release=True)
+        self.assertAlmostEqual(memoryview(value[0]).cast("f")[0], 0.6)
+        self.assertEqual(json.loads(self.conn.request.call_args.args[2])["keep_alive"], 0)
+
+    def test_chat_protocol(self):
+        for msg in ({}, {"done": False}, {"done": True, "message": {"content": 42}},
+                    {"done": True, "message": {"content": "ok"}, "done_reason": "length"}):
+            with patch.object(lm, "api", return_value=msg), self.assertRaises(OperationError):
+                lm.generate("hello")
+        self.reply(b'{"done":true,"message":{"content":"answer [1]"}}')
+        self.assertEqual(lm.generate("hello"), "answer [1]")
+        payload = json.loads(self.conn.request.call_args.args[2])
+        self.assertEqual(payload["options"]["num_ctx"], 16384)
+        self.assertFalse(payload["stream"])

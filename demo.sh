@@ -39,8 +39,20 @@ run_demo() {
   if [[ ${#flags[@]} -eq 0 ]]; then ./rmind "$@"; else ./rmind --lexical "$@"; fi
 }
 run_demo sync
-run_demo sync
+run_demo sync >"$work/second"
+cat "$work/second"
+grep -Fq 'bakery: 0 changed, 1 unchanged' "$work/second"
+grep -Fq 'courier: 0 changed, 1 unchanged' "$work/second"
+run_demo verify
 run_demo status
+run_demo overview
+run_demo graph 'bread.ready' >"$work/graph"
+cat "$work/graph"
+grep -Fq 'produces  bread.ready' "$work/graph"
+grep -Fq 'consumes  bread.ready' "$work/graph"
+run_demo investigate 'DispatchBread' --hops 2 >"$work/trace"
+grep -Fq 'Step 1' "$work/trace"
+run_demo bench 'DispatchBread' --repeat 3
 run_demo context 'DispatchBread' --hops 2 >"$work/result"
 cat "$work/result"
 grep -Fq 'bakery/publish.go:' "$work/result"

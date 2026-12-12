@@ -1,31 +1,39 @@
-# Architecture after PR 01
+# RepoMind Local architecture
 
-RepoMind is a foreground CLI. There is no daemon, scheduler or external database. Each invocation uses one private registry and either the lexical or hybrid index.
+RepoMind is a foreground CLI. One invocation uses one private registry and either the lexical or hybrid index. The application requires no background service for lexical search.
 
-## Current data flow
+## Sync
 
-1. `rmind` discovers Python through `python.sh`. `repomind.py` parses commands. `safety.py` checks physical paths, ownership, file modes and Git roots. `add-repo` atomically replaces the alias-to-root JSON object. `doctor` can run without any state.
-2. `sync` checks all registered Git roots before inference. Git lists tracked paths with NUL delimiters. Reads use the working tree, including uncommitted edits. File type, path, size, UTF-8, line length and credential filters run before indexing. Skipped or missing files drop out of the next successful sync.
-3. One immediate SQLite transaction spans all repositories. The file identity combines a chunking version, analyzer mode and SHA-256. Changed files replace their chunks and edges. Unchanged files keep their rows. Removed aliases are pruned. The sync timestamp and embedding digest commit with the data. Failure or interruption before commit rolls back the transaction.
-4. The optional Go process receives JSON source strings over stdin and returns declaration ranges, names, calls and string literals. It uses physical Go lines. Missing engine, invalid Go and other languages use line chunks. Chunks overlap within a region and carry 1-based inclusive line numbers.
-5. Hybrid sync sends batches of up to 16 snippets to the fixed loopback embedding endpoint. It checks model identity and vector width. Lexical sync skips this step entirely.
-6. Retrieval uses a read transaction. FTS5 BM25 and optional normalized vector dot products contribute reciprocal ranks. Go or Python streams vectors and keeps 64 candidates. Up to two hops follow shared literals and caller/name matches. Selection caps excerpts per file at two with an approximate 14,000-byte budget.
-7. `context` displays excerpts. `bench` times retrieval. `ask` sends the question and selected excerpts to the local chat endpoint and checks citation number bounds. `status` and `map` read the local index. Displayed text has terminal control characters filtered.
+1. `rmind` discovers Python via `python.sh`. `repomind.py` parses commands. `safety.py` validates physical paths, ownership, modes and exact Git roots. Registration atomically replaces repos.json. Doctor works without state.
+2. Git lists tracked names with NUL separators into a private temporary file under state. The reader consumes 64 KiB blocks, deduplicates adjacent entries and rejects unexpected order or truncation. Sync removes index paths in gaps between eligible Git paths using SQLite binary ordering. It never needs a repository-wide Python path set.
+3. Sync checks single-link regular files with no-follow traversal. Matching device, inode, size, modification and change timestamps plus analyzer version permit a fast skip. Otherwise bounded working-tree reads, text and credential exclusions precede SHA-256 comparison. Use `--full` when metadata is unreliable. Uncommitted edits are eligible.
+4. Go reads JSON strings from pipes. It extracts declaration ranges, receiver-qualified symbols, imports, selector and generic calls and literal arguments. Physical positions ignore Go line directives. Missing engine or invalid Go uses overlapping line chunks. Python also applies lightweight patterns to other text. All reported ranges are 1-based and inclusive.
+5. Hybrid sync iterates batches of at most 16. A SHA-256 key covers model digest, alias, path and exact chunk text. Old chunks remain available during replacement for reuse. New vectors are normalized float32 BLOBs. Removing a chunk removes its cache entry. A rename or changed digest invalidates reuse. There is no independent vector archive.
+6. A single immediate transaction covers all indexed repositories, changed chunks, pruned files, model identity, registry fingerprint and timestamp. Sync failure or interruption before commit rolls everything back. Rebuild clears the selected index inside the same transaction. Schema changes and registry edits are separate.
 
-## Storage
+## Storage and recovery
 
-| Object | Purpose |
+| Object | Contents |
 | --- | --- |
-| repos.json | Shared private registry of physical checkout roots |
-| lexical.db / hybrid.db | Independent SQLite databases, WAL mode, foreign keys enabled |
-| meta / files | Model digest, width when present, last sync and per-file hashes |
-| chunks / fts | Text, alias, path, ranges, symbol and optional float32 BLOB, plus FTS5 rows keyed by chunk ID |
-| edges | Indexed terms for definitions, syntactic calls and literals |
+| repos.json | Shared private registry of aliases and roots |
+| lexical.db / hybrid.db | Independent SQLite databases with WAL and foreign keys |
+| meta / files | Model identity, vector width in bytes, registry fingerprint, sync timestamp, per-file hash and metadata stamp |
+| chunks / fts | Text, alias, path, ranges, symbol, optional vector and searchable FTS5 rows |
+| embedding_keys | Input digest referencing a live chunk with its vector |
+| edges | Indexed associations between a chunk, role and term |
 
-Chunk deletion cascades to edges and triggers FTS deletion. Schema initialization precedes the sync transaction. A failed first run can leave an empty database. Registry updates are separate from index commits. After manual registry edits, sync each index before querying.
+SQLite user_version 0 includes PR 01 and empty databases. Opening one migrates it transactionally to version 1. Unknown versions are refused. The next sync refreshes old chunks. Reads of search evidence require a matching registry fingerprint. Status can report an out-of-date registry. Verify runs quick, foreign key, text, vector width and FTS integrity checks. It does not check whether the working tree changed.
 
-## Costs and boundaries
+## Search and investigation
 
-Source text is read one bounded file at a time. Each sync still reads and hashes all eligible content. Git output, the sorted path set and saved hashes scale with a repository's file count. Per-file chunks are collected in memory. Hybrid search scans all in-scope vectors. Long embedding runs hold a writer transaction. No large-repository performance claims have been validated.
+Exact symbol and contract matches supplement FTS5 BM25 and optional cosine ranks. The scorer streams vectors into a top-64 heap, using lower IDs first for ties. A read transaction gives consistent results. The optional repository restriction applies to candidates and expansion.
 
-The current maps and links are heuristics. Type resolution, durable contract graphs, migrations, hierarchical knowledge, investigation and claim verification are planned in [ROADMAP.md](ROADMAP.md).
+`evidence.py` connects complementary roles by indexed term. Examples include producer/consumer, request/handler, SQL write/read, environment setter/reader, module/import prefix and definition/call. A common string is weaker evidence. Go module matching considers up to 12 import path prefixes. The graph is computed from stored evidence without materializing all possible pairs. Overview groups by repository and top-level folder, with counts and sampled references. Map shows individual files.
+
+Regular retrieval follows up to two hops. Investigation starts from up to three seeds, visits up to 24 terms and 12 neighbors per chunk, keeps up to eight next candidates per step and stops after at most four steps. It prints candidate links with both source ranges. This is static analysis. It cannot prove deployment, runtime delivery, type resolution or retry behavior.
+
+Selection trims overlapping lines, limits each file to two excerpts and caps formatted evidence at 14,000 UTF-8 bytes. Ask checks that selected line ranges still match local text, requests embedding release before chat, then checks every nonempty answer line for valid citations and source term overlap. Backtick quotes must occur in the cited code or location. These checks do not prove the answer true. Review the numbered excerpts.
+
+## Costs
+
+Sync still enumerates tracked paths and stats eligible files. It uses private scratch space proportional to Git path bytes, one bounded source file and small input batches. WAL growth and writer duration depend on changed content and inference time. Hybrid retrieval remains linear in vector count. Overview and integrity checks may scan the index. The synthetic benchmark exercises small files and lexical retrieval only.

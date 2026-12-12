@@ -1,20 +1,20 @@
 # Delivery roadmap
 
-The baseline already supports multi-repository indexing, Go syntax extraction, local embeddings, hybrid retrieval and a CLI. The entries below describe the intended improvements to that baseline. Only PR 01 is in this change.
+PR 01 established the baseline. The remaining stages are implemented together on the local continuation branch. The numbers identify work areas and do not imply separate GitHub pull requests. Verification is offline with synthetic data.
 
-| PR | Status | Scope |
+| Stage | Implemented | Remaining validation or boundary |
 | --- | --- | --- |
-| 01 | Implemented for review | Baseline audit, engineering standards, path and state boundaries, CLI errors and offline regressions |
-| 02 | Planned next | Harden the local Ollama client with bounded responses, protocol validation, timeouts, cancellation and mock failures |
-| 03 | Planned | SQLite schema versioning, migrations and recovery |
-| 04 | Planned | Reduce incremental sync I/O and per-repository path memory while preserving deletion and rollback |
-| 05 | Planned | Richer Go AST, symbol identities and call evidence |
-| 06 | Planned | Efficient embedding batches, caching and model lifecycle |
-| 07 | Planned | Hybrid ranking improvements and evaluation |
-| 08 | Planned | Cross-repository dependency and contract graph |
-| 09 | Planned | Repository summaries and hierarchical architecture knowledge |
-| 10 | Planned | Bounded multi-step investigations |
-| 11 | Planned | Claim verification, evidence grounding and compact context |
-| 12 | Planned | CLI refinements, reproducible benchmarks, diagnostics and optional automation |
+| 01 Foundation | Audit, engineering standards, private state, read-only source and Git checks | Trusted local filesystem and toolchain required |
+| 02 Ollama | Fixed loopback, size and timeout limits, protocol checks, interruption cleanup | Validate real server replies and model availability on the target |
+| 03 Storage | Atomic v0 to v1 migration, integrity checks and transactional rebuild | Physical damage may require fresh state |
+| 04 Indexing | Bounded Git path processing, metadata fast path, full rehash, ordered deletion | Test on large and unusual filesystems |
+| 05 Go | Qualified methods, generics, imports and physical declaration/call evidence | Syntax only, no Go type loading |
+| 06 Embeddings | Batched chunk iteration, digest and input keyed vector reuse, sequential model requests | Measure model swaps and memory pressure |
+| 07 Ranking | Exact term boosts, FTS5 and vector fusion, stable ties and role-weighted links | Evaluate with representative questions |
+| 08 Graph | Indexed roles for messages, routes, modules, SQL, configuration and calls | Literal and name matches are candidates |
+| 09 Knowledge | Repository and folder summaries, symbol counts, evidence examples and cross-repo links | Summaries are deterministic and generated on demand |
+| 10 Investigation | Bounded expansion, cycle avoidance and referenced steps | No runtime tracing or autonomous tool use |
+| 11 Evidence | Overlap trimming, live excerpt checks before generation, citation, term and quote checks | Semantic entailment still requires human review |
+| 12 Operations | Diagnostics, synthetic benchmark, repeat retrieval and opt-in bounded foreground sync | No scheduler or background service installed |
 
-Keep offline lexical operation available throughout. Target sequential local inference on a 24 GB M4 Pro with Gemma 4 12B, EmbeddingGemma 2 270M and an initial 16,384-token chat context. These are deployment targets. No target-machine or model validation was performed in PR 01.
+The target remains sequential local inference on a 24 GB M4 Pro with Gemma 4 12B, EmbeddingGemma 2 270M and an initial 16,384-token chat context. Run the authorized synthetic model demo before indexing real repositories. The offline suite cannot validate that deployment.
