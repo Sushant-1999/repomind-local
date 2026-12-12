@@ -2,6 +2,17 @@
 
 Ask a question across several local Git checkouts. Inspect source excerpts with file and line references before trusting the answer. Designed for macOS, with Linux support. No Python packages, Go modules, Docker, hosted LLM API or background sync required.
 
+## Offline quick start
+
+With Git, Python 3.12+ with SQLite FTS5 and Go installed, run these commands in the project root.
+
+~~~sh
+./setup.sh
+./demo.sh
+~~~
+
+The default demo is offline. No model installation or account is required. See the [development guide](docs/DEVELOPMENT.md), [security boundaries](docs/SECURITY.md), [architecture](docs/ARCHITECTURE.md), [baseline audit](docs/BASELINE_AUDIT.md) and [roadmap](docs/ROADMAP.md).
+
 ## 1. Prepare a personal Mac
 
 Use a fresh directory outside any Git repo. Review the scripts first. Dependencies are Git, Python 3.12+ with SQLite FTS5, Go 1.22+ for the analyzer and fast scorer, and optionally Ollama for semantic search and answers. GitHub CLI is only needed to publish. If Homebrew is already installed, the following installs tools and downloads software over the internet. Skip existing tools as appropriate.
@@ -13,7 +24,7 @@ chmod +x rmind setup.sh demo.sh publish.sh
 ./demo.sh
 ~~~
 
-If you already have a newer Python, use `export PYTHON=python3` in each terminal after checking the version. If Git is missing on macOS, install the Command Line Tools with `xcode-select --install` and finish the installer first.
+The launchers try python3 and versioned interpreters automatically. To override discovery, set PYTHON to one Python 3.12+ executable. If Git is missing on macOS, install the Command Line Tools with `xcode-select --install` and finish the installer first.
 
 Setup compiles only the included Go code into .build, runs Go and Python tests, and checks FTS5. The demo creates temporary tracked files in two disposable Git repos, indexes them twice, asserts that DispatchBread finds the courier via bread.ready and removes the demo files on exit. Look for **PASS: found both repositories** and zero changes on the second sync. The demo never touches your real registry. Use `./setup.sh --python-only` to try the line-based fallback without building Go. A previously built engine is still used if present.
 
@@ -42,7 +53,7 @@ Ollama references are [local-only mode](https://docs.ollama.com/faq), [chat mode
 
 ## 3. Optional one-time public release from a personal device
 
-Only publish generic, personally owned files. Read all 11 files listed by preview. This script is for the first release only and refuses existing repositories. Use your personal GitHub account. Do not paste login codes or tokens into chat. Make sure Git is configured to authenticate to GitHub with that account.
+Only publish generic, personally owned files. Read every file listed by preview. This script is for the first release only and refuses existing repositories. Use your personal GitHub account. Do not paste login codes or tokens into chat. Make sure Git is configured to authenticate to GitHub with that account.
 
 ~~~sh
 ./publish.sh --preview
@@ -83,7 +94,7 @@ Stop on any mismatch. Obtain runtimes and model files through approved software 
 
 ## 5. Use two authorized repositories first
 
-Choose an approved unsynced private folder for state. The default is ~/.repomind-local. It must be outside the tool and selected repositories. Use the same REPOMIND_HOME in every shell. Replace the two example paths with exact Git roots.
+Choose an approved unsynced private folder for state. The default is ~/.repomind-local. Use an absolute physical path outside all Git checkouts and the tool. The state directory must be owned by you with mode 0700. Registry, SQLite and sidecar files require mode 0600. Avoid symlinks and traversal components. Use distinct physical Git roots separate from the application. Use the same REPOMIND_HOME in every shell. Replace the two example paths with exact Git roots.
 
 ~~~sh
 export REPOMIND_HOME="$HOME/.repomind-local"

@@ -5,6 +5,9 @@ umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/rmind.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export REPOMIND_HOME="$work/state"
+# Keep inherited repository overrides and user filters out of the fixtures.
+for key in ${!GIT_@}; do unset "$key"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=''
 flags=(--lexical)
 if [[ "${1:-}" == --models ]]; then flags=(); ./rmind doctor; fi
 for service in bakery courier; do

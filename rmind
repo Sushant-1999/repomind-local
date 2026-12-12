@@ -2,4 +2,5 @@
 set -eu
 umask 077
 base=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
-exec "${PYTHON:-python3.12}" -B "$base/repomind.py" "$@"
+. "$base/python.sh"
+exec "$PYTHON" -E -s -B "$base/repomind.py" "$@"

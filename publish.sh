@@ -2,7 +2,9 @@
 # Initial publication only. Never use this script on a managed work machine.
 set -euo pipefail
 cd "$(dirname "$0")"
-files=(.gitignore README.md rmind setup.sh demo.sh publish.sh repomind.py localmodel.py engine/main.go engine/main_test.go tests/test_local.py)
+files=(.gitignore README.md rmind setup.sh demo.sh publish.sh repomind.py localmodel.py engine/main.go engine/main_test.go tests/test_local.py
+       AGENTS.md python.sh safety.py tests/test_foundation.py docs/ARCHITECTURE.md
+       docs/BASELINE_AUDIT.md docs/DEVELOPMENT.md docs/ROADMAP.md docs/SECURITY.md)
 if [[ -n "$(git rev-parse --show-toplevel 2>/dev/null || true)" || -e .git ]]; then
   echo "Run once in a fresh extracted directory outside any Git repository." >&2
   exit 1
@@ -10,7 +12,7 @@ fi
 for f in "${files[@]}"; do
   [[ -f "$f" && ! -L "$f" ]] || { echo "Missing file or symlink: $f"; exit 1; }
 done
-[[ ! -L engine && ! -L tests ]] || exit 1
+[[ ! -L engine && ! -L tests && ! -L docs ]] || exit 1
 if [[ "${1:-}" == "--preview" ]]; then
   printf '%s\n' "${files[@]}"
   exit 0

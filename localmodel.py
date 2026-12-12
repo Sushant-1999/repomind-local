@@ -4,6 +4,8 @@ import json
 import math
 from array import array
 
+from safety import OperationError
+
 EMBED = "embeddinggemma-2:270m"
 CHAT = "gemma4:12b"
 
@@ -16,10 +18,10 @@ def api(route, payload=None):
                      {"Content-Type": "application/json"})
         reply = conn.getresponse()
         if reply.status != 200:
-            raise ValueError(f"Local Ollama /api/{route} returned {reply.status}. Check models and input size.")
+            raise OperationError(f"Local Ollama /api/{route} returned {reply.status}. Check models and input size.")
         return json.load(reply)
     except OSError as exc:
-        raise ValueError("Cannot reach local Ollama on 127.0.0.1:11434. Check the local server.") from exc
+        raise OperationError("Cannot reach local Ollama on 127.0.0.1:11434. Check the local server.") from exc
     finally:
         conn.close()
 
@@ -29,7 +31,7 @@ def check(chat=False):
     for tag in ([EMBED, CHAT] if chat else [EMBED]):
         m = local.get(tag)
         if not m or not m.get("digest") or m.get("remote_host") or m.get("remote_model"):
-            raise ValueError("Missing or nonlocal model: " + tag)
+            raise OperationError("Missing or nonlocal model: " + tag)
     return local[EMBED]["digest"]
 
 
@@ -37,12 +39,12 @@ def embed(inputs):
     vectors = api("embed", {"model": EMBED, "input": inputs, "truncate": False,
                             "keep_alive": "2m"})["embeddings"]
     if len(vectors) != len(inputs):
-        raise ValueError("Embedding count mismatch")
+        raise OperationError("Embedding count mismatch")
     results = []
     for vec in vectors:
         norm = math.hypot(*vec)
         if not norm or not math.isfinite(norm):
-            raise ValueError("Invalid vector")
+            raise OperationError("Invalid vector")
         results.append(array("f", (x / norm for x in vec)).tobytes())
     return results
 
@@ -59,5 +61,5 @@ def generate(prompt):
             {"role": "user", "content": prompt}]})
     answer = response["message"]["content"].strip()
     if not answer:
-        raise ValueError("Empty model response")
+        raise OperationError("Empty model response")
     return answer
