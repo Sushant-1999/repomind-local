@@ -329,7 +329,7 @@ def nearest(rows, query):
 
 
 def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, release=False,
-             registry=None, overview=()):
+             registry=None, overview=(), quality=None, stats=None):
     if not question.strip() or len(question.encode()) > 1600:
         raise InputError("Use a question between 1 and 1600 bytes")
     db.execute("BEGIN")
@@ -342,6 +342,9 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
         scope, params = evidence.repo_filter(selected)
         words = dict.fromkeys(x for x in re.findall(r"[\w]{2,}",question.lower()) if x not in STOP)
         ranks = Counter()
+        if stats is None:
+            stats = {}
+        direct = False
         # Exact facts rescue punctuation-rich contracts and qualified identifiers.
         terms = dict.fromkeys(re.findall(r"[\w/][\w./:{}-]*", question))
         for term in [t for t in terms if t.lower() not in STOP][:16]:
@@ -351,13 +354,17 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
                          c.repo,c.path,c.a,e.kind LIMIT 24""", (term.rstrip("."), *params))
             for i, kind in exact:
                 ranks[i] = max(ranks[i], 0.032 if kind in ("symbol", "defines") else 0.016)
+                if kind in ("symbol", "defines") and re.search(r"[a-z][A-Z]|[._]", term.rstrip(".")):
+                    direct = True
         if words:
             expr = " OR ".join('"'+w+'"' for w in list(words)[:32])
             match = db.execute("SELECT rowid FROM fts WHERE fts MATCH ?" + scope +
                 " ORDER BY bm25(fts,0.4,1.0,4.0,1.0),rowid LIMIT 64", (expr,*params))
             for n,(i,) in enumerate(match):
                 ranks[i] += 1.25/(60+n)
-        if not lexical:
+        fast = quality == "quick" and direct and len(overview) < 2
+        stats["search"] = "lexical" if lexical else "exact + graph" if fast else "hybrid"
+        if not lexical and not fast:
             guard(db, llm.check())
             q = (llm.embed([question], release=True) if release else llm.embed([question]))[0]
             cursor = db.execute("SELECT id,vec FROM chunks WHERE 1"+scope, params)
@@ -369,7 +376,10 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
         evidence.prioritize(db, ranks, question, before_expansion=False)
         if trail is not None:
             trail[:] = list(evidence.explain(db, trail))
-        return evidence.compact(evidence.diverse_rows(db, ranks, question, overview), top)
+        rows = evidence.diverse_rows(db, ranks, question, overview)
+        if quality == "detailed" and hops:
+            rows = evidence.investigate_rows(db, rows, overview, stats)
+        return evidence.compact(rows, top, budget=17000 if quality == "detailed" else 14000)
     finally:
         db.rollback()
 
@@ -401,10 +411,13 @@ def run_search(db, args, repos):
     times = []
     trail = [] if args.cmd == "investigate" else None
     overview = answers.overview_targets(args.question, args.style, args.repo, repos) if args.cmd == "ask" else ()
+    quality = getattr(args, "quality", None)
+    stats = {}
     for _ in range(getattr(args, "repeat", 1)):
         start = time.monotonic()
         hits = retrieve(db, args.question, args.lexical, args.repo, args.top, args.hops,
-                        trail=trail, release=args.cmd == "ask", registry=registry_digest(repos), overview=overview)
+                        trail=trail, release=args.cmd == "ask", registry=registry_digest(repos), overview=overview,
+                        quality=quality, stats=stats)
         times.append(1000 * (time.monotonic() - start))
         if not hits:
             raise InputError("No hits. Check status, sync or broaden your question.")
@@ -415,8 +428,14 @@ def run_search(db, args, repos):
     elif args.cmd == "ask":
         check_sources(hits, repos)
         print(clean(format_hits(hits, False)), flush=True)
-        blocks, skipped = answers.explain(args.question, hits, format_hits(hits), args.style)
+        start = time.monotonic()
+        blocks, skipped = answers.explain(args.question, hits, format_hits(hits), args.style,
+                                          detailed=quality == "detailed", targets=overview, stats=stats)
         print(answers.render(blocks, skipped))
+        if args.stats:
+            stats.update(search_ms=round(times[0]), answer_ms=round((time.monotonic()-start)*1000),
+                         paragraphs=len(blocks), omitted=skipped)
+            print(json.dumps(stats, sort_keys=True), file=sys.stderr)
     else:
         if trail is not None:
             print("Candidate links from indexed evidence" if trail else "No linked evidence found")
@@ -426,6 +445,9 @@ def run_search(db, args, repos):
 
 
 def query_chat(state, repos, lexical, request):
+    start = time.monotonic()
+    stats = {}
+    quality = None if lexical else request.get("quality", "detailed")
     question, history = request["question"], request["history"]
     style, repo = request["style"], request["repo"]
     query = answers.contextual_query(question, history)
@@ -433,23 +455,28 @@ def query_chat(state, repos, lexical, request):
     overview = answers.overview_targets(question, mode, repo, repos, history) if not lexical else ()
     with closing(open_db(state, lexical)) as db:
         hits = retrieve(db, query, lexical, repo, top=12, hops=3 if mode in ("architecture", "deep") else 2,
-                        release=not lexical, registry=registry_digest(repos), overview=overview)
+                        release=not lexical, registry=registry_digest(repos), overview=overview,
+                        quality=quality, stats=stats)
     if not hits:
         raise InputError("No matching code. Try a specific function, file or topic.")
     check_sources(hits, repos)
-    result = {"hits": hits, "blocks": [], "skipped": 0}
+    stats["search_ms"] = round((time.monotonic() - start) * 1000)
+    result = {"hits": hits, "blocks": [], "skipped": 0, "stats": stats}
     if len(overview) > 1:
         result["scope"] = overview
     if not lexical:
+        start = time.monotonic()
         try:
             result["blocks"], result["skipped"] = answers.explain(
-                question, hits, format_hits(hits), style, history)
+                question, hits, format_hits(hits), style, history, detailed=quality == "detailed",
+                targets=overview, stats=stats)
         except answers.RejectedAnswer as exc:
             result["warning"] = str(exc)
             result["outline"] = evidence.outline(hits)
         except OperationError as exc:
             # The evidence remains useful if chat or validation failed.
             result["warning"] = str(exc)
+        stats["answer_ms"] = round((time.monotonic() - start) * 1000)
     return result
 
 
@@ -493,6 +520,8 @@ def main():
                             default=3 if cmd == "investigate" else 1)
         if cmd == "ask":
             search.add_argument("--style", choices=answers.STYLES, default="auto")
+            search.add_argument("--quality", choices=("detailed", "quick"), default="detailed")
+            search.add_argument("--stats", action="store_true", help="print timing and source checks on stderr")
         if cmd == "bench":
             search.add_argument("--repeat", type=int, choices=range(1, 21), default=1, metavar="N")
     a = p.parse_args()

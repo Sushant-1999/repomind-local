@@ -43,13 +43,14 @@ function pick(thread) {
   q.value = thread.draft;
   scope.value = thread.repo;
   $('style').value = thread.style;
+  $('quality').value = thread.quality;
   if (matchMedia('(max-width:800px)').matches) document.body.classList.remove('fold');
   $('notice').textContent = '';
   render();
   q.focus();
 }
 function fresh(repo = '') {
-  pick({repo, turns:[], style:'auto', draft:''});
+  pick({repo, turns:[], style:'auto', quality:active?.quality || 'detailed', draft:''});
 }
 function title(t) {
   return t.turns[0]?.question || 'New chat';
@@ -133,6 +134,24 @@ function paragraph(block, panel) {
   }
   return p;
 }
+function diagnostics(result) {
+  const {stats:s, blocks, skipped, hits} = result;
+  const details = el('details','diagnostics');
+  const cited = new Set(blocks.flatMap(b => b.sources.map(i => hits[i-1][0])));
+  const timing = [s.search_ms + ' ms search', (s.answer_ms/1000).toFixed(1) + ' s answer'];
+  if (s.passes) timing.push(s.passes + (s.passes===1 ? ' pass' : ' passes'));
+  details.append(el('summary','',timing.join(' · ')));
+  const notes = [s.search + ' search · ' + blocks.length + ' paragraphs · ' + cited.size + ' repositories cited'];
+  if (s.added) notes.push(s.added + ' additional paragraphs passed the second check.');
+  if (s.recovered) notes.push(s.recovered + ' paragraphs recovered on retry.');
+  if (s.rejected) notes.push('First pass rejected ' + s.rejected + ' · ' + s.reasons.join(', '));
+  if (skipped) notes.push(skipped + ' omitted after source checks.');
+  if (s.gaps?.length) notes.push('Sections without a separate paragraph · ' + s.gaps.join(', '));
+  if (s.load_duration) notes.push('Model loading · ' + (s.load_duration/1e9).toFixed(2) + ' s');
+  if (s.eval_count && s.eval_duration) notes.push('Generation · ' + (s.eval_count*1e9/s.eval_duration).toFixed(1) + ' tokens/s');
+  for (const note of notes) details.append(el('div','',note));
+  return details;
+}
 function turnView(turn) {
   const box = el('article','turn');
   const byline = el('div','speaker');
@@ -159,7 +178,13 @@ function turnView(turn) {
       section = block.section;
       box.append(paragraph(block, panel));
     }
-    if (warning || skipped) box.append(el('div','warning', warning || 'Some paragraphs failed the source checks and were omitted.'));
+    if (warning) box.append(el('div','warning',warning));
+    else if (skipped || turn.result.stats?.supplement_failed) {
+      const message = skipped ? skipped + (skipped === 1 ? ' paragraph was' : ' paragraphs were') +
+        ' omitted after source checks. Open the timing details for the reason.' :
+        'The additional explanation could not be completed. The first answer is shown.';
+      box.append(el('div','warning',message));
+    }
     if (outline) {
       box.append(el('h3','','Source guide · static matches'));
       for (const note of outline) box.append(paragraph(note, panel));
@@ -167,6 +192,7 @@ function turnView(turn) {
     panel.open = !blocks.length && !outline;
     if (panel.open) panel.children[1].open = true;
     box.append(panel);
+    if (turn.result.stats && !session.lexical) box.append(diagnostics(turn.result));
     if (blocks.length) {
       const copy = button('Copy answer with references','copy', async () => {
         const text = blocks.map(b => b.text+' '+b.sources.map(i=>'['+i+']').join(' ')).join('\n\n');
@@ -209,7 +235,7 @@ async function send(event) {
     question:turn.question, summary:turn.result.blocks.map(b => b.text).join(' ').slice(0,600)
   }));
   const turn = {question, pending:true, style:t.style,
-    label:session.lexical ? 'Search' : $('style').selectedOptions[0].textContent};
+    label:session.lexical ? 'Search' : $('style').selectedOptions[0].textContent + ' · ' + $('quality').selectedOptions[0].textContent};
   busy = true;
   t.turns.push(turn);
   if (t.turns.length > 30) t.turns.shift();
@@ -219,7 +245,7 @@ async function send(event) {
   q.value = t.draft = '';
   render();
   try {
-    turn.result = await api('/ask',{question,style:t.style,repo:t.repo || null,history});
+    turn.result = await api('/ask',{question,style:t.style,quality:t.quality,repo:t.repo || null,history});
   } catch (e) {
     turn.error = e instanceof TypeError ? 'Connection lost. Check the local RepoMind terminal.' : e.message;
   } finally {
@@ -239,6 +265,7 @@ scope.onchange = () => {
   updateInput();
 };
 $('style').onchange = () => active.style = $('style').value;
+$('quality').onchange = () => active.quality = $('quality').value;
 q.oninput = updateInput;
 q.onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
@@ -259,6 +286,7 @@ api('/session',{}).then(data => {
   $('connection').lastChild.textContent = data.repos.length+' '+(data.repos.length===1?'repository':'repositories')+' · Local';
   $('model').lastChild.textContent = data.lexical ? 'Offline search' : 'Gemma 4 · 12B';
   $('stylePicker').hidden = data.lexical;
+  $('qualityPicker').hidden = data.lexical;
   if (data.lexical) {
     $('intro').textContent = 'Search the local index for source excerpts without AI.';
     q.placeholder = 'Find code, a route or a symbol…';

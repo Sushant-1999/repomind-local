@@ -112,3 +112,9 @@ pre span{display:inline-block;user-select:none;color:#798390;width:5ch;text-alig
 @media(max-width:420px){#title{display:none}#scope{max-width:70%}#model{font-size:11px}.bar{gap:6px}}
 @media(max-height:660px){.art{width:158px;margin-bottom:0}#welcome{padding:14px 0}#intro{margin:6px auto 15px}}
 .scopeNote{font-size:13px;color:var(--accent);margin-bottom:12px}
+#qualityPicker{border:1px solid #ffffff1c}
+#qualityPicker select{padding-left:10px}
+.diagnostics{font-size:12px;background:transparent}
+.diagnostics summary,.diagnostics div{color:var(--muted)}
+.diagnostics div{padding:0 14px 7px}
+@media(max-width:510px){#qualityPicker:not([hidden]) + #model{display:none}.picker{min-width:0}}

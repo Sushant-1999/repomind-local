@@ -286,3 +286,40 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(terms, {"order.ready", "mail.ready"})
             for call in chat.call_args_list:
                 self.assertNotIn("unrelated/", str(call))
+
+    def test_follow_go_payload_and_long_implementation(self):
+        if not rm.engine_available():
+            self.skipTest("requires the Go AST helper")
+        self.track("orders", "payload.go", "package api\ntype ReceiptPayload struct { OrderID string }\n")
+        self.track("mail", "payload.go", "package api\ntype ReceiptPayload struct { WrongField int }\n")
+        self.track("orders", "other_test.go", "package api\ntype ReceiptPayload struct { Test int }\n")
+        self.track("orders", "handle.go", "package api\nfunc HandleReceipt(p ReceiptPayload) error {\n"
+                   + "    // Validate receipt\n"*70 + "    return sendReceipt(p)\n}\n")
+        self.sync()
+        stats = {}
+        simple = rm.retrieve(self.db, "HandleReceipt", True, repo="orders")
+        detailed = rm.retrieve(self.db, "HandleReceipt", True, repo="orders", quality="detailed", stats=stats)
+        self.assertNotIn("payload.go", [h[1] for h in simple])
+        self.assertIn("payload.go", [h[1] for h in detailed])
+        self.assertTrue(any("sendReceipt(p)" in h[4] for h in detailed))
+        self.assertFalse(any("WrongField" in h[4] or "Test int" in h[4] for h in detailed))
+        self.assertEqual(stats["definitions"], 1)
+        rm.check_sources(detailed, self.repos)
+
+    def test_quick_symbol_skips_vectors_but_keeps_local_answer(self):
+        vector = struct.pack("<ff", 0, 1)
+        with closing(rm.open_db(self.state, False)) as db, patch.object(rm.llm, "check", return_value="v1"), \
+                patch.object(rm.llm, "embed", side_effect=lambda batch, **kwargs: [vector]*len(batch)) as embed, \
+                patch.object(rm.llm, "chat", return_value="CreateOrder publishes order.ready [1]") as chat:
+            rm.sync(db, self.repos, self.state, False)
+            embed.reset_mock()
+            request = dict(repo="orders", style="auto", question="Explain CreateOrder", history=[], quality="quick")
+            result = rm.query_chat(self.state, self.repos, False, request)
+            embed.assert_not_called()
+            chat.assert_called_once()
+            self.assertEqual(result["stats"]["search"], "exact + graph")
+            self.assertEqual(result["stats"]["passes"], 1)
+            self.assertEqual(result["blocks"][0]["sources"], [1])
+            result = rm.query_chat(self.state, self.repos, False, request | dict(question="Explain events"))
+            embed.assert_called_once()
+            self.assertEqual(result["stats"]["search"], "hybrid")

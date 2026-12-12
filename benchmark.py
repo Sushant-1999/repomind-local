@@ -4,11 +4,28 @@ from contextlib import closing, redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import statistics
+import sys
 import tempfile
 import time
 
 import repomind as rm
+
+
+def architecture_report(answer):
+    """Score observable features of the synthetic CLI answer, without grading its reasoning."""
+    refs = dict(re.findall(r"^\[(\d+)\] ([\w.-]+)/.+:\d+-\d+$", answer, re.M))
+    prose = [line for line in answer.splitlines() if re.search(r"\[\d+\]$", line)]
+    cited = {refs.get(n) for line in prose for n in re.findall(r"\[(\d+)\]", line)}
+    services = len(cited & {"bakery", "courier", "receipts"})
+    events = sum(any(name in line for line in prose) for name in ("bread.ready", "delivery.done"))
+    sections = sum(name in answer.splitlines() for name in ("Concepts", "Execution flow", "Example", "Limits"))
+    print(f"Answer coverage · {services}/3 services cited · {events}/2 event names · "
+          f"{sections}/4 teaching sections · {len(prose)} paragraphs")
+    if services < 3 or events < 2 or sections < 4:
+        print("Review missing coverage before judging the explanation.")
+    print("Check accuracy manually. The example never wires Deliver to Register.")
 
 
 def fixture(base, count):
@@ -56,8 +73,12 @@ def run(base, count):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--review-architecture", action="store_true", help="review synthetic demo output on stdin")
     parser.add_argument("--files-per-repo", type=int, default=1000)
     args = parser.parse_args()
+    if args.review_architecture:
+        architecture_report(sys.stdin.read(64000))
+        sys.exit(0)
     if not 1 <= args.files_per_repo <= 10000:
         parser.error("Choose 1–10000 files per repository")
     with tempfile.TemporaryDirectory() as temp:

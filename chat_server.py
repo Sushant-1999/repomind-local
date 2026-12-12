@@ -21,6 +21,9 @@ def validate(data, repos):
         raise InputError("Invalid request")
     question, repo = data.get("question"), data.get("repo")
     history, style = data.get("history", []), data.get("style", "auto")
+    quality = data.get("quality", "detailed")
+    if quality not in ("detailed", "quick"):
+        raise InputError("Invalid answer quality")
     if not isinstance(question, str) or not question.strip() or len(question.encode()) > 1600:
         raise InputError("Use a question between 1 and 1600 UTF-8 bytes")
     if repo is not None and (not isinstance(repo, str) or repo not in repos):
@@ -33,7 +36,7 @@ def validate(data, repos):
         if not isinstance(turn, dict) or any(not isinstance(turn.get(k), str)
                                             for k in ("question", "summary")):
             raise InputError("Invalid prior turn")
-    return {"question": question.strip(), "repo": repo, "style": style, "history": history}
+    return {"question": question.strip(), "repo": repo, "style": style, "history": history, "quality": quality}
 
 
 class LocalChat(ThreadingHTTPServer):

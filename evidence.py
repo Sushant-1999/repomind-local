@@ -190,7 +190,7 @@ def verify_claims(answer, hits):
     for line in answer.splitlines():
         if not line.strip():
             continue
-        refs = re.findall(r"\[([0-9]+)\]", line)
+        refs = re.findall(r"\[([0-9]+)\]", re.sub(r"`[^`]+`", "", line))
         if (not refs or not re.search(r"\[[0-9]+\][.!?]?\s*$", line)
                 or any(len(ref) > 3 or not 1 <= int(ref) <= len(hits) for ref in refs)):
             raise OperationError("Missing or invalid citation numbers. Inspect context instead.")
@@ -293,6 +293,44 @@ def diverse_rows(db, ranks, question, targets=()):
             yield row[:-1]
     for i in repeated:
         yield db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()
+
+
+def investigate_rows(db, rows, targets, stats):
+    """Follow a few implementation references without another embedding or vector scan."""
+    seeds = list(islice(rows, max(3, len(targets))))
+    yield from seeds
+    seen = {(r, p, a) for r, p, a, _, _ in seeds}
+    looked_up = set()
+    # Names in signatures and message constructors often lead to payload types
+    # that have no call edge. Only follow unambiguous local definitions.
+    for repo, path, _, end, body in seeds:
+        if is_test(path) or not path.endswith(".go"):
+            continue
+        names = dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z0-9_]{2,}\b", body))
+        for name in list(names)[:12]:
+            if (repo, name) in looked_up:
+                continue
+            looked_up.add((repo, name))
+            found = db.execute("""SELECT repo,path,a,b,body FROM chunks WHERE symbol=? AND repo=?
+                                  ORDER BY path,a LIMIT 3""", (name, repo)).fetchall()
+            matches = [row for row in found if not is_test(row[1]) and row[1].endswith(".go")
+                       and re.search(r"\b(?:type|const|var)\s+" + re.escape(name) + r"\b", row[4])]
+            if len(matches) == 1 and matches[0][:3] not in seen:
+                seen.add(matches[0][:3])
+                stats["definitions"] = stats.get("definitions", 0) + 1
+                yield matches[0]
+                break
+        # Follow an overlapping chunk of the same long declaration.
+        if body.count("{") > body.count("}"):
+            next_row = db.execute("""SELECT repo,path,a,b,body FROM chunks
+                WHERE repo=? AND path=? AND a<=? AND b>? ORDER BY a LIMIT 1""",
+                                  (repo, path, end, end)).fetchone()
+            if next_row and next_row[:3] not in seen:
+                seen.add(next_row[:3])
+                yield next_row
+    for row in rows:
+        if row[:3] not in seen:
+            yield row
 
 
 def event_matches(hits):

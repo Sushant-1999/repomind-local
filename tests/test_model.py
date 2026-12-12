@@ -138,3 +138,12 @@ class ModelTest(unittest.TestCase):
         with self.assertRaisesRegex(OperationError, "arithmetic check") as err:
             lm.check_chat()
         self.assertNotIn("private-marker", str(err.exception))
+
+    def test_warm_model_and_private_numeric_profile(self):
+        self.reply(b'{"done":true,"message":{"content":"private-marker"},"eval_count":12,'
+                   b'"eval_duration":123456,"load_duration":true,"prompt_eval_duration":-1}')
+        stats = {"eval_count": 5}
+        lm.chat([], warm=True, stats=stats)
+        payload = json.loads(self.conn.request.call_args.args[2])
+        self.assertEqual(payload["keep_alive"], "60s")
+        self.assertEqual(stats, {"eval_count": 17, "eval_duration": 123456})

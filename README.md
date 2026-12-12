@@ -40,7 +40,7 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 | `./office-setup.sh --offline` | Build, test and run only the offline demo |
 | `./office-setup.sh --help` | Show all options |
 
-Run `./office-setup.sh --architecture` after setup to check retrieval and answer formatting with the installed local model. This uses disposable fixtures only. Check that bakery, courier and receipts appear in the references and archive stays out. Look for two candidate events, `bread.ready` and `delivery.done`. The code never shows who supplies the delivery callback. A claim that the complete flow runs in production is unsupported. A pass checks repository coverage and at least one accepted paragraph. Read the answer to assess completeness and accuracy.
+Run `./office-setup.sh --architecture` after setup to check retrieval and answer formatting with the installed local model. This uses disposable fixtures only. Check that bakery, courier and receipts appear in the references and archive stays out. Look for two candidate events, `bread.ready` and `delivery.done`. The code never shows who supplies the delivery callback. A claim that the complete flow runs in production is unsupported. The coverage report counts services cited in the answer, events named, and separate sections for Concepts, Execution flow, Example and Limits. These checks measure coverage only. Read the answer to judge accuracy.
 
 If embeddings work but chat fails, run `./office-setup.sh --check` and check the specific error. Chat requests use [Ollama's thinking control](https://docs.ollama.com/capabilities/thinking) to request final text directly. RepoMind rejects truncated output, thinking without an answer, unexpected tool requests and mismatched model tags. Verify the approved server version and exact local tags before trying again. Never paste model internals or company source into an issue.
 
@@ -68,6 +68,19 @@ Select a repository in the upper right for a focused walkthrough. Choose **All r
 | Debug | If delivery fails here, where could the error go? Which checks could distinguish the causes? |
 
 Replace demo identifiers with terms in your own repositories. You can switch styles for follow-ups. For example, after a high-level overview, ask “What happens to that input on the error path?” For a different topic start a new chat. To see only matching code without inference, use `./rmind --lexical chat` after a lexical sync. The terminal also accepts `./rmind ask 'Explain DispatchBread' --style learn` with styles `auto`, `learn`, `architecture`, `deep` and `debug`.
+
+### Depth and timing
+
+**Detailed** is the default. For a broad question, start with Architecture. Follow up in Deep dive with “Take one concrete input through this handler. Show where the payload is defined, which branch rejects it, and what the caller sees.” Detailed searches for related Go declarations and continuations of long functions. It can make a second local request to fill missing sections, revisit rejected paragraphs or cover uncited repositories. Validated paragraphs survive a failed follow-up request.
+
+**Quick** requests a concise answer. For recognized exact identifiers such as `DispatchBread`, it can skip the embedding call and vector scan. Other questions still use hybrid search. Use Detailed when a lookup needs broader context. Either mode may take two passes if the entire first answer fails validation.
+
+Open the timing row below a response to see search time, answer time, passes, validation reasons and missing sections. If available, it also shows model loading time and generation rate. A remaining warning means a paragraph could not be supported or a second pass failed. Click the citations and check the source. The terminal equivalents are below.
+
+~~~sh
+./rmind ask 'Explain DispatchBread with one input' --style deep --quality detailed --stats
+./rmind ask 'Where is DispatchBread called?' --quality quick --stats
+~~~
 
 The model needs relevant indexed examples to explain a concept. If the first response fails all paragraph checks, RepoMind tries once more with one field per excerpt. This can take longer. If both attempts fail, chat shows the failure category and a static source guide with clickable references. The guide can identify matching event strings but cannot prove message delivery. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
 

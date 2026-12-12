@@ -54,7 +54,8 @@ class AnswerTest(unittest.TestCase):
             self.assertIn("first principles", messages[0]["content"])
             self.assertIn("ModelGeneratedTerm", messages[1]["content"])
             self.assertIn("current evidence", messages[1]["content"])
-            self.assertEqual(chat.call_args.kwargs["schema"], answers.schema(2))
+            self.assertEqual(chat.call_args_list[0].kwargs["schema"], answers.schema(2))
+            self.assertEqual(chat.call_count, 2)
 
     def test_fenced_json_and_matching_duplicate_citation(self):
         duplicate = self.good | {"text": self.good["text"] + " [1]"}
@@ -74,16 +75,68 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(skipped, 1)
         self.assertEqual([b["sources"] for b in blocks], [[1]])
 
-    def test_no_retry_on_transport_error_or_partial_success(self):
+    def test_no_retry_on_transport_error_or_quick_partial_success(self):
         with patch.object(localmodel, "check"), patch.object(localmodel, "chat") as chat:
             chat.return_value = json.dumps({"blocks": [self.good, {}]})
-            self.assertEqual(answers.explain("Why?", self.hits, "data"), ([self.good], 1))
+            self.assertEqual(answers.explain("Why?", self.hits, "data", detailed=False), ([self.good], 1))
             chat.assert_called_once()
             chat.reset_mock()
             chat.side_effect = OperationError("timeout")
             with self.assertRaisesRegex(OperationError, "timeout"):
                 answers.explain("Why?", self.hits, "data")
             chat.assert_called_once()
+
+    def test_repair_missing_section_without_replaying_rejected_claim(self):
+        bad = dict(section="Execution flow", text="Register calls `fakeMarker`.", sources=[2])
+        flow = dict(section="Execution flow", text="Register listens for bread.ready.", sources=[2])
+        first = json.dumps({"blocks": [self.good, bad]})
+        second = json.dumps({"blocks": [self.good, flow, flow]})
+        stats = {}
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat", side_effect=[first, second]) as chat:
+            blocks, omitted = answers.explain("How does delivery work?", self.hits, "data", "architecture",
+                                               targets=["bakery", "courier"], stats=stats)
+        self.assertEqual(blocks, [self.good, flow])
+        self.assertEqual((omitted, stats["added"], stats["rejected"]), (0, 1, 1))
+        self.assertEqual(stats["passes"], 2)
+        self.assertNotIn("fakeMarker", str(chat.call_args))
+        self.assertIn("previously uncited excerpt IDs [2]", str(chat.call_args))
+        self.assertTrue(chat.call_args_list[0].kwargs["warm"])
+        self.assertFalse(chat.call_args.kwargs["warm"])
+
+    def test_only_valid_new_content_is_added(self):
+        first = json.dumps({"blocks": [self.good, self.good | {"section": "Example", "sources": [9]}]})
+        for reply in (OperationError("timeout"), '{"blocks":[]}', first, "bad data"):
+            stats = {}
+            with patch.object(localmodel, "check"), patch.object(localmodel, "chat", side_effect=[first, reply]):
+                blocks, omitted = answers.explain("Explain this", self.hits, "data", "learn", stats=stats)
+            self.assertEqual((blocks, omitted), ([self.good], 1))
+            self.assertIn("Example", stats["gaps"])
+            self.assertEqual(stats["passes"], 2)
+
+    def test_inline_matching_markers_and_invalid_source_ids(self):
+        item = dict(section="Execution flow", sources=[1, 2],
+                    text="DispatchBread [1] and Register [2] both use bread.ready.")
+        blocks, omitted = answers.parse(json.dumps({"blocks": [item]}), self.hits)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(blocks[0]["text"], "DispatchBread and Register both use bread.ready.")
+        item["text"] += " [9]"
+        self.assertEqual(answers.parse(json.dumps({"blocks": [item]}), self.hits), ([], 1))
+
+    def test_array_index_in_quote_is_checked_as_code(self):
+        hits = [("api", "main.go", 1, 1, "return items[0]")]
+        item = dict(section="Implementation", sources=[1], text="The first element is `items[0]`.")
+        self.assertEqual(answers.parse(json.dumps({"blocks": [item]}), hits), ([item], 0))
+        item["text"] = "The second element is `items[1]`."
+        self.assertEqual(answers.parse(json.dumps({"blocks": [item]}), hits), ([], 1))
+
+    def test_unrelated_addition_does_not_resolve_a_dropped_claim(self):
+        bad = dict(section="Example", text="Register calls `missing`.", sources=[2])
+        other = dict(section="Example", text="The bakery publishes bread.ready.", sources=[1])
+        replies = [json.dumps({"blocks": [self.good, bad]}), json.dumps({"blocks": [other]})]
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat", side_effect=replies):
+            blocks, omitted = answers.explain("Explain", self.hits, "evidence", "learn")
+        self.assertEqual(blocks, [self.good, other])
+        self.assertEqual(omitted, 1)
 
     def test_named_scope_uses_most_recent_question_and_respects_picker(self):
         repos = ["demo-api", "demo-jobs", "demo-web"]
@@ -136,7 +189,7 @@ class RequestTest(unittest.TestCase):
         for body in (b"garbage", b"[]", b'{"question":""}'):
             self.assertEqual(self.request(body=body)[0], 400)
         for invalid in ({"repo": "unknown"}, {"history": [{}]*4}, {"history": [{}]},
-                        {"style": []}, {"question": "ü"*801}):
+                        {"style": []}, {"quality": "invalid"}, {"question": "ü"*801}):
             with self.assertRaises(InputError):
                 server.validate({"question": "Why?"} | invalid, self.app.repos)
         self.app.query.assert_not_called()
@@ -150,3 +203,21 @@ class RequestTest(unittest.TestCase):
         self.registry.return_value = {}
         self.assertEqual(self.request()[0], 400)
         self.app.query.assert_called_once()
+
+
+class CoverageTest(unittest.TestCase):
+    def test_architecture_report_grades_answer_separately_from_retrieval(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from benchmark import architecture_report
+
+        refs = "[1] bakery/publish.go:1-3\n[2] courier/receive.go:1-4\n[3] receipts/save.go:2-3\n"
+        report = StringIO()
+        with redirect_stdout(report):
+            architecture_report(refs + "Answer\nbakery publishes bread.ready [1]")
+        self.assertIn("1/3 services cited · 1/2 event names · 0/4 teaching sections", report.getvalue())
+        report = StringIO()
+        with redirect_stdout(report):
+            architecture_report(refs + "Concepts\nEvent bread.ready [1]\nExecution flow\nListen [2]\n"
+                                "Example\ndelivery.done [3]\nLimits\nMissing wiring [2]")
+        self.assertIn("3/3 services cited · 2/2 event names · 4/4 teaching sections", report.getvalue())

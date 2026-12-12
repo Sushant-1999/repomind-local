@@ -121,15 +121,21 @@ def embed(inputs, *, release=False):
     return results
 
 
-def chat(messages, *, schema=None):
+def chat(messages, *, schema=None, warm=False, stats=None):
     # Gemma can otherwise spend the output budget on thinking. Only accept
     # final assistant text, even if the server ignores the thinking control.
     payload = {"model": CHAT, "stream": False, "think": False,
-        "keep_alive": 0, "messages": messages,
+        "keep_alive": "60s" if warm else 0, "messages": messages,
         "options": {"num_ctx": 16384, "num_predict": 2200 if schema else 1400, "temperature": 0.1}}
     if schema:
         payload["format"] = schema
     response = api("chat", payload)
+    if stats is not None:
+        # Aggregate only numeric server counters. Never retain requests or replies.
+        for key in ("load_duration", "prompt_eval_duration", "eval_duration", "eval_count"):
+            value = response.get(key)
+            if type(value) is int and 0 <= value < 10**15:
+                stats[key] = stats.get(key, 0) + value
     if response.get("model", CHAT) != CHAT:
         raise OperationError("Chat model mismatch. Check the installed gemma4:12b tag")
     if response.get("done") is not True:
@@ -158,8 +164,8 @@ def check_chat():
         raise OperationError("Chat responded but failed the arithmetic check. Expected a single 5")
 
 
-def generate(prompt, *, system, schema):
+def generate(prompt, *, system, schema, warm=False, stats=None):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 24000:
         raise OperationError("Use a nonempty prompt within 24000 bytes")
     return chat([{"role": "system", "content": system},
-                 {"role": "user", "content": prompt}], schema=schema)
+                 {"role": "user", "content": prompt}], schema=schema, warm=warm, stats=stats)

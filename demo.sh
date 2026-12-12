@@ -60,7 +60,7 @@ EOF
     ./rmind add-repo "$service" "$work/$service"
   done
   ./rmind sync
-  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 >"$work/answer" || {
+  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 --stats >"$work/answer" || {
     cat "$work/answer"
     exit 1
   }
@@ -69,8 +69,9 @@ EOF
     grep -Eq "^\\[[0-9]+\\] $service/" "$work/answer"
   done
   if grep -Eq '^\[[0-9]+\] archive/' "$work/answer"; then exit 1; fi
-  echo 'PASS: three requested repositories retrieved and at least one cited paragraph accepted.'
-  echo 'Review the explanation. The two event names suggest links. The example does not wire Deliver to Register.'
+  echo 'Retrieval passed. Three requested repositories found and archive excluded.'
+  . ./python.sh
+  "$PYTHON" -E -s -B benchmark.py --review-architecture <"$work/answer"
   exit 0
 fi
 run_demo() {
