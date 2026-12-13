@@ -17,6 +17,13 @@ MAX_BATCH = 16
 MAX_WIDTH = 65536
 
 
+class UnavailableModel(OperationError):
+    def __init__(self, tag, reason):
+        self.tag = tag
+        super().__init__(f"{tag} {reason}. Check the local inventory with "
+                         "OLLAMA_HOST=127.0.0.1:11434 ollama list.")
+
+
 def chat_model(tag=None):
     if tag is None:
         tag = os.environ.get("REPOMIND_CHAT_MODEL", CHAT)
@@ -100,12 +107,31 @@ def check(chat=False, *, model=None):
             raise OperationError("Invalid or duplicate local model entry")
         local[item["name"]] = item
     for tag in tags:
-        item = local.get(tag, {})
+        item = local.get(tag)
+        if item is None:
+            raise UnavailableModel(tag, "is missing from the local Ollama server")
+        if item.get("remote_host") or item.get("remote_model"):
+            raise UnavailableModel(tag, "is marked remote and cannot be used")
         digest = item.get("digest")
-        if (not isinstance(digest, str) or not digest.strip() or len(digest) > 256
-                or item.get("remote_host") or item.get("remote_model")):
-            raise OperationError("Missing or nonlocal model: " + tag)
+        if not isinstance(digest, str) or not digest.strip() or len(digest) > 256:
+            raise UnavailableModel(tag, "has an invalid local digest")
     return local[EMBED]["digest"]
+
+
+def select_chat(preferred=None):
+    """Only chat may step down to the default local model. Probes and comparisons are strict."""
+    tag = chat_model(preferred)
+    try:
+        check(chat=True, model=tag)
+    except UnavailableModel as exc:
+        if tag == CHAT or exc.tag != tag:
+            raise
+        try:
+            check(chat=True, model=CHAT)
+        except UnavailableModel as other:
+            raise OperationError(f"No usable local chat model. {exc} {other}") from other
+        return CHAT
+    return tag
 
 
 def embed(inputs, *, release=False):

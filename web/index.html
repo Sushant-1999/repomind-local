@@ -66,12 +66,14 @@
   <div class="column" id="thread" role="log" aria-live="polite"></div>
  </div>
  <footer class="column">
+  <div id="modelNote" role="status" hidden></div>
   <div id="notice" role="status"></div>
   <form id="composer">
    <textarea rows="2" id="question" aria-label="Ask RepoMind" placeholder="Ask about your code, a concept or a flow…" spellcheck="false" autocomplete="off" disabled></textarea>
    <div class="bar">
     <label class="picker" id="stylePicker"><svg><use href="#control"/></svg><select id="style" aria-label="Explanation style"><option value="auto">Auto</option><option value="learn">Teach me</option><option value="architecture">Architecture</option><option value="deep">Deep dive</option><option value="debug">Debug</option></select><svg><use href="#down"/></svg></label>
     <label class="picker" id="qualityPicker"><select id="quality" aria-label="Answer depth" title="Detailed checks for missing explanations. Quick favors faster symbol lookups."><option value="detailed">Detailed</option><option value="quick">Quick</option></select><svg><use href="#down"/></svg></label>
+    <label class="picker" id="diagramPicker"><select id="diagrams" aria-label="Diagrams" title="Auto draws a diagram when you ask for one."><option value="auto">Diagrams · Auto</option><option value="off">Text only</option><option value="on">Include diagrams</option></select><svg><use href="#down"/></svg></label>
     <span id="model"><svg><use href="#chip"/></svg><span></span></span>
     <button type="submit" id="send" aria-label="Send message" title="Send message" disabled><svg><use href="#up"/></svg></button>
    </div>

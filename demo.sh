@@ -9,7 +9,7 @@ export REPOMIND_HOME="$work/state"
 for key in ${!GIT_@}; do unset "$key"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=''
 flags=(--lexical)
-if [[ "${1:-}" == --models || "${1:-}" == --architecture ]]; then flags=(); ./rmind doctor; fi
+if [[ "${1:-}" == --models || "${1:-}" == --architecture || "${1:-}" == --teach ]]; then flags=(); ./rmind doctor; fi
 for service in bakery courier; do
   git init -q --template= "$work/$service"
 done
@@ -35,6 +35,36 @@ for service in bakery courier; do
   git -C "$work/$service" -c core.hooksPath=/dev/null add -- '*.go'
   ./rmind add-repo "$service" "$work/$service"
 done
+if [[ "${1:-}" == --teach ]]; then
+  cat >"$work/bakery/README.md" <<'EOF'
+The bakery lets staff mark a baked order ready for pickup. It publishes the order
+number on bread.ready so a courier can collect the bread while the baker starts
+the next order. Registration alone cannot confirm actual delivery.
+EOF
+  cat >"$work/bakery/server.go" <<'EOF'
+package bakery
+func RegisterRoutes(r Router) {
+    r.GET("/health", Health)
+    r.POST("/orders/ready", MarkReady)
+}
+func MarkReady(bus Bus, order string) error {
+    if order == "" { return ErrMissingOrder }
+    return DispatchBread(bus, order)
+}
+EOF
+  git -C "$work/bakery" -c core.hooksPath=/dev/null add -- README.md server.go
+  ./rmind sync
+  echo 'Checking an explanation of a synthetic bakery with the selected local model...'
+  ./rmind ask 'Teach me the bakery service from scratch. Explain the business problem, why publishing helps, and how registration differs from processing. Include a realistic example order and explain what is unknown. Show a high-level diagram. Please give only theory dont give diagram.' \
+    --repo bakery --style deep --quality detailed --stats >"$work/lesson" || {
+      cat "$work/lesson"
+      exit 1
+    }
+  cat "$work/lesson"
+  . ./python.sh
+  "$PYTHON" -E -s -B benchmark.py --review-lesson <"$work/lesson"
+  exit 0
+fi
 if [[ "${1:-}" == --architecture || "${1:-}" == --compare ]]; then
   if [[ "$1" == --compare ]]; then set -- --compare; else set --; fi
   for service in receipts archive; do
@@ -61,7 +91,7 @@ EOF
     ./rmind add-repo "$service" "$work/$service"
   done
   ./rmind sync
-  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 --stats "$@" >"$work/answer" || {
+  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 --diagrams on --stats "$@" >"$work/answer" || {
     cat "$work/answer"
     exit 1
   }

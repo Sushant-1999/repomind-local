@@ -185,7 +185,7 @@ class RequestTest(unittest.TestCase):
     def setUp(self):
         self.app = SimpleNamespace(host="127.0.0.1:8765", origin="http://127.0.0.1:8765",
             state="state", repos={"bakery": "/private/path"}, lexical=False, token="random",
-            gate=threading.Lock(), query=Mock(return_value={"blocks": []}))
+            model=localmodel.chat_model(), gate=threading.Lock(), query=Mock(return_value={"blocks": []}))
         self.enterContext(patch.object(server, "state_path", return_value="state"))
         self.registry = self.enterContext(patch.object(server, "read_registry", return_value=self.app.repos))
 
@@ -210,9 +210,20 @@ class RequestTest(unittest.TestCase):
             self.assertEqual(self.request(path, "GET")[0], 200)
         self.assertEqual(self.request("/../repomind.py", "GET")[0], 404)
         self.assertEqual(json.loads(self.request("/session")[1]),
-                         {"repos": ["bakery"], "lexical": False, "model": localmodel.chat_model()})
+                         {"repos": ["bakery"], "lexical": False, "model": localmodel.chat_model(),
+                          "requested": localmodel.chat_model()})
         self.assertEqual(self.request()[0], 200)
         self.assertEqual(self.app.query.call_args.args[-1]["question"], "Why?")
+
+    def test_session_uses_local_fallback_and_ignores_client_model_override(self):
+        self.app.model = localmodel.CHAT
+        with patch.object(localmodel, "chat_model", return_value="gemma4:26b"):
+            session = json.loads(self.request("/session")[1])
+            self.assertEqual((session["requested"], session["model"]), ("gemma4:26b", localmodel.CHAT))
+            self.assertEqual(self.request(body=b'{"question":"Explain","diagrams":"off","model":"other"}')[0], 200)
+        request = self.app.query.call_args.args[-1]
+        self.assertEqual(request["model"], localmodel.CHAT)
+        self.assertEqual(request["diagrams"], "off")
 
     def test_reject_unauthorized_or_invalid_requests(self):
         for header in ("Host", "Origin", "X-RepoMind"):
@@ -224,7 +235,7 @@ class RequestTest(unittest.TestCase):
         for body in (b"garbage", b"[]", b'{"question":""}'):
             self.assertEqual(self.request(body=body)[0], 400)
         for invalid in ({"repo": "unknown"}, {"history": [{}]*4}, {"history": [{}]},
-                        {"style": []}, {"quality": "invalid"}, {"question": "ü"*801}):
+                        {"style": []}, {"quality": "invalid"}, {"diagrams": True}, {"question": "ü"*801}):
             with self.assertRaises(InputError):
                 server.validate({"question": "Why?"} | invalid, self.app.repos)
         self.app.query.assert_not_called()
@@ -301,3 +312,83 @@ class CoverageTest(unittest.TestCase):
             architecture_report(refs + "Concepts\nEvent bread.ready [1]\nExecution flow\nListen [2]\n"
                                 "Example\ndelivery.done [3]\nLimits\nMissing wiring [2]")
         self.assertIn("3/3 services cited · 2/2 event names · 4/4 teaching sections", report.getvalue())
+
+
+class TeachingTest(unittest.TestCase):
+    question = ("Teach me the bakery service from scratch. Explain the business problem. "
+                "Show high level and low level diagrams. Explain application startup and trace a request.")
+
+    def test_text_only_wins_over_earlier_diagram_even_in_deep_and_architecture(self):
+        for ending in ("only theory dont give diagram", "Please don’t give me diagrams",
+                       "No diagrams", "without a high-level diagram", "Text only", "theory only",
+                       "do not include any flow charts", "don't draw a diagram"):
+            for style in ("deep", "architecture", "auto"):
+                q = self.question + "\n" + ending
+                self.assertTrue(answers.needs_overview(q, style, ["bakery"]))
+                self.assertFalse(answers.wants_map(q, style, ["bakery", "courier"], "on"), ending)
+        self.assertTrue(answers.wants_map("I have no knowledge, show me a diagram", "deep"))
+        self.assertTrue(answers.wants_map("Show an architecture map, not only theory", "deep"))
+        self.assertFalse(answers.wants_map(self.question, "deep", preference="off"))
+        self.assertFalse(answers.wants_map("Explain architecture", "architecture"))
+        self.assertTrue(answers.wants_map("Explain architecture", "deep", preference="on"))
+
+    def test_onboarding_spends_first_pass_on_concepts_then_traces_the_request(self):
+        hits = [("bakery", "routes.go", 1, 1, 'router.POST("/orders", SubmitOrder)')]
+        events = []
+
+        def generate(messages, **kwargs):
+            keys = kwargs["schema"]["required"]
+            self.assertIn("SubmitOrder", messages[1]["content"])
+            self.assertIn("without jargon", messages[0]["content"])
+            events.append(keys)
+            concepts = ("A route tells the server where to send a particular kind of request. "
+                        "Here SubmitOrder is registered in advance. No order is submitted until "
+                        "a client sends a matching request and the server invokes the handler.")
+            return json.dumps({key: [{"text": concepts if key == "Concepts" else "SubmitOrder " + key,
+                                     "sources": [1]}] for key in keys})
+
+        def partial(data):
+            events.append([b["section"] for b in data["blocks"]])
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat", side_effect=generate):
+            blocks, skipped = answers.explain(self.question, hits, "data", "deep", progress=partial)
+        self.assertEqual(events[:2], [["Purpose", "Concepts", "Architecture", "Startup"]]*2)
+        self.assertEqual(events[2], list(answers.ONBOARDING[4:]))
+        self.assertEqual([b["section"] for b in blocks], list(answers.ONBOARDING))
+        self.assertEqual(skipped, 0)
+
+    def test_prose_only_keeps_startup_and_failure_topics_and_reports_missing_example(self):
+        question = self.question + " Explain state changes and failure handling. Please give only theory dont give diagram"
+        hits = [("bakery", "routes.go", 1, 1, 'router.POST("/orders", SubmitOrder)')]
+        stats = {}
+        first = {"Purpose": [dict(text="SubmitOrder receives orders.", sources=[1])],
+                 "Concepts": [dict(text="SubmitOrder is a handler.", sources=[1])]}
+        last = {"Failure paths": [dict(text="SubmitOrder shows no failure handling here.", sources=[1])],
+                "Example": [dict(text="SubmitOrder calls `InventedMethod`.", sources=[1])]}
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat",
+                side_effect=map(json.dumps, (first, last))) as chat:
+            blocks, omitted = answers.explain(question, hits, "data", "deep", stats=stats)
+        self.assertFalse(answers.wants_map(question, "deep"))
+        initial, followup = chat.call_args_list
+        for call in (initial, followup):
+            self.assertIn("theory only", call.args[0][0]["content"])
+        self.assertIn("Startup", initial.kwargs["schema"]["required"])
+        self.assertIn("Failure paths", followup.kwargs["schema"]["required"])
+        self.assertIn("Concepts", followup.kwargs["schema"]["required"])
+        self.assertEqual(stats["lesson_gaps"], ["Example"])
+        self.assertEqual(omitted, 1)
+        self.assertIn("Quoted code missing", stats["second_reasons"][0])
+        self.assertNotIn("InventedMethod", str(stats))
+        self.assertEqual(len(blocks), 3)
+
+    def test_coverage_requires_real_cited_prose_and_no_diagrams(self):
+        from benchmark import lesson_report
+        from contextlib import redirect_stdout
+        from io import StringIO
+        refs = "[1] bakery/main.go:1-5\n"
+        prose = " ".join(["A publisher sends an order and keeps working."] * 5)
+        answer = refs + "".join(f"{s}\n{prose} [1]\n" for s in ("Purpose", "Concepts", "Example"))
+        with redirect_stdout(StringIO()):
+            self.assertTrue(lesson_report(answer))
+            for bad in (refs, answer+"Service map\n", answer.replace("Concepts", "Implementation"),
+                        answer.replace(" [1]", " [4]"), answer.replace(prose, "Short.")):
+                self.assertFalse(lesson_report(bad))

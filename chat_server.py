@@ -24,6 +24,9 @@ def validate(data, repos):
     question, repo = data.get("question"), data.get("repo")
     history, style = data.get("history", []), data.get("style", "auto")
     quality = data.get("quality", "detailed")
+    diagrams = data.get("diagrams", "auto")
+    if diagrams not in ("auto", "off", "on"):
+        raise InputError("Invalid diagram preference")
     if quality not in ("detailed", "quick"):
         raise InputError("Invalid answer quality")
     if not isinstance(question, str) or not question.strip() or len(question.encode()) > 1600:
@@ -38,7 +41,8 @@ def validate(data, repos):
         if not isinstance(turn, dict) or any(not isinstance(turn.get(k), str)
                                             for k in ("question", "summary")):
             raise InputError("Invalid prior turn")
-    return {"question": question.strip(), "repo": repo, "style": style, "history": history, "quality": quality}
+    return {"question": question.strip(), "repo": repo, "style": style, "history": history,
+            "quality": quality, "diagrams": diagrams}
 
 
 class LocalChat(ThreadingHTTPServer):
@@ -46,6 +50,7 @@ class LocalChat(ThreadingHTTPServer):
         if port and not 1024 <= port <= 65535:
             raise InputError("Choose a port between 1024 and 65535")
         self.state, self.repos, self.lexical = state, repos, lexical
+        self.model = None if lexical else localmodel.select_chat()
         self.query = query
         self.token = secrets.token_urlsafe(32)
         self.gate = threading.Lock()
@@ -134,9 +139,10 @@ class Handler(BaseHTTPRequestHandler):
             if state_path() != s.state or read_registry(s.state) != s.repos:
                 raise InputError("Registry changed. Sync and restart chat.")
             if self.path == "/session":
-                return self.respond(200, {"repos": sorted(s.repos), "lexical": s.lexical,
-                                          "model": None if s.lexical else localmodel.chat_model()})
+                return self.respond(200, {"repos": sorted(s.repos), "lexical": s.lexical, "model": s.model,
+                                          "requested": None if s.lexical else localmodel.chat_model()})
             request = validate(data, s.repos)
+            request["model"] = s.model
             if not s.gate.acquire(blocking=False):
                 return self.respond(409, {"error": "A local request is still running. Try again shortly."})
             try:
@@ -161,6 +167,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(state, repos, lexical, port, launch, query):
     with LocalChat(state, repos, lexical, port, query) as server:
+        if not lexical:
+            if server.model != localmodel.chat_model():
+                print(f"{localmodel.chat_model()} is unavailable locally. Using {server.model} for chat.")
+            else:
+                print("Local chat model", server.model)
         url = f"{server.origin}/#{server.token}"
         print("Private RepoMind URL (keep this link local)", url, flush=True)
         print("Press Ctrl+C to stop chat. Conversations live only in the open tab.", flush=True)

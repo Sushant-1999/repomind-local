@@ -170,3 +170,26 @@ class ModelTest(unittest.TestCase):
         payload = json.loads(self.conn.request.call_args.args[2])
         self.assertEqual(payload["keep_alive"], "60s")
         self.assertEqual(stats, {"eval_count": 17, "eval_duration": 123456})
+
+    def test_select_chat_uses_only_known_local_models(self):
+        inventory = [{"name": name, "digest": "v1"} for name in (lm.EMBED, lm.CHAT)]
+        large = {"name": "gemma4:26b", "digest": "v2"}
+        for extra in ([], [dict(large, remote_model="remote")], [dict(large, digest="")]):
+            with patch.object(lm, "api", return_value={"models": inventory + extra}) as api:
+                self.assertEqual(lm.select_chat("gemma4:26b"), lm.CHAT)
+                with self.assertRaises(lm.UnavailableModel):
+                    lm.check(chat=True, model="gemma4:26b")
+                self.assertTrue(all(c.args == ("tags",) for c in api.call_args_list))
+        with patch.object(lm, "api", return_value={"models": inventory + [large]}):
+            self.assertEqual(lm.select_chat("gemma4:26b"), "gemma4:26b")
+        with patch.object(lm, "api", return_value={"models": inventory[:1]}):
+            with self.assertRaisesRegex(OperationError, "No usable local chat model"):
+                lm.select_chat("gemma4:26b")
+        with patch.object(lm, "api", return_value={"models": inventory[1:]}) as api:
+            with self.assertRaisesRegex(OperationError, lm.EMBED):
+                lm.select_chat("gemma4:26b")
+            api.assert_called_once_with("tags")
+        with patch.object(lm, "api", side_effect=OperationError("timeout")) as api:
+            with self.assertRaisesRegex(OperationError, "timeout"):
+                lm.select_chat("gemma4:26b")
+            api.assert_called_once_with("tags")

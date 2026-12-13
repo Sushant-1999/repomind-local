@@ -16,6 +16,7 @@ ROLE = {"send": "produces", "emit": "produces", "publish": "produces",
 DB_TERM = re.compile(r"\b(from|join|update|insert\s+into|delete\s+from)\s+([\w.]+)", re.I)
 CALL = re.compile(r"""\b(\w+)\s*\(\s*["'`]([^"'`\n]{1,160})["'`]""")
 DEF = re.compile(r"(?m)^\s*(?:async\s+)?(?:def|class|function|func)\s+(\w+)")
+GO_FUNC = re.compile(r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?(\w+)\s*(?:\[|\()")
 
 
 def facts(text, info, start, end):
@@ -209,17 +210,31 @@ def is_test(path):
     return bool(re.search(r"(^|/)(tests?|__tests__|test_[^/]+)(/|$)|(?:_test|\.test|\.spec)\.", path, re.I))
 
 
-def seed_overview(db, ranks, targets):
+OPERATIONS = re.compile(r"\b(?:logs?|logger|logging|metrics?|telemetry|health\w*|readiness|liveness|"
+                        r"readyz?|probes?|tracing|observability|prometheus|pprof)\b", re.I)
+SUPPORT_FILE = re.compile(r"(?:^|/)(?:log(?:ger|ging)?|metrics?|telemetry|observability|tracing|healthz?|"
+                          r"readiness|liveness|pprof)(?:[./_-]|$)", re.I)
+PROBE = re.compile(r"(?:^|/)(?:health(?:check|z)?|readyz?|livez?|metrics|readiness|liveness|ping|debug|pprof)"
+                   r"(?:/|$)", re.I)
+
+
+def support_file(path, question):
+    if path.rsplit("/", 1)[-1].lower() in ("agents.md", "claude.md", "copilot-instructions.md"):
+        return path.rsplit("/", 1)[-1].lower() not in question.lower()
+    return SUPPORT_FILE.search(path) and not OPERATIONS.search(question)
+
+
+def seed_overview(db, ranks, targets, question=""):
     """Give broad questions entry points even if the word 'architecture' is absent."""
     clause, params = repo_filter(targets)
     for alias in targets:
         categories = set()
         for i, path, symbol in db.execute("""SELECT id,path,symbol FROM chunks WHERE repo=? AND
                 (path IN ('README.md','docs/ARCHITECTURE.md','main.py','index.ts','index.js','main.rs')
-                 OR symbol IN ('main','RegisterRoutes','SetupRouter','NewServer','RegisterHandlers'))
+                 OR symbol IN ('main','RegisterRoutes','SetupRouter','setupRoutes','SetupRoutes','NewServer','RegisterHandlers'))
                  ORDER BY a,path LIMIT 32""", (alias,)):
             category = "docs" if path.endswith(".md") else "setup" if symbol and symbol != "main" else "entry"
-            if category not in categories and not is_test(path):
+            if category not in categories and not is_test(path) and not support_file(path, question):
                 categories.add(category)
                 ranks[i] = max(ranks[i], 0.045 if len(targets) == 1 else 0.029)
         # Sample a few distinct boundary roles in path order. Expansion can then
@@ -228,7 +243,9 @@ def seed_overview(db, ranks, targets):
         for i, kind, term, path in db.execute("""SELECT c.id,e.kind,e.term,c.path FROM chunks c JOIN edges e USING(id)
                 WHERE c.repo=? AND e.kind IN ('serves','consumes','produces','requests','writes','reads')
                 ORDER BY c.path,c.a,e.kind,e.term LIMIT 128""", (alias,)):
-            if is_test(path):
+            if is_test(path) or support_file(path, question):
+                continue
+            if kind == "serves" and PROBE.search(term) and not OPERATIONS.search(question):
                 continue
             if kind not in seen:
                 ranks[i] = max(ranks[i], 0.040 if len(targets) == 1 else 0.022)
@@ -261,7 +278,7 @@ def balanced(db, ranks, targets):
     return sorted(ids, key=position.get)
 
 
-def prioritize(db, ranks, question, *, before_expansion):
+def prioritize(db, ranks, question, *, before_expansion, architecture=False):
     """Prefer relevant application code and retain distinct implementation paths."""
     if not ranks or re.search(r"\b(tests?|testing|fixtures?|specs?|mocks?)\b|_test\.", question, re.I):
         return
@@ -273,7 +290,9 @@ def prioritize(db, ranks, question, *, before_expansion):
         slots = ",".join("?" for _ in batch)
         for i, repo, path, symbol in db.execute(
                 f"SELECT id,repo,path,symbol FROM chunks WHERE id IN ({slots})", batch):
-            if is_test(path):
+            if architecture and support_file(path, question):
+                del ranks[i]
+            elif is_test(path):
                 ranks[i] *= 0.28 if before_expansion else 0.35
             elif before_expansion:
                 if repo.lower() in tokens:
@@ -302,30 +321,67 @@ def diverse_rows(db, ranks, question, targets=()):
         yield db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()
 
 
-REGISTRATION = re.compile(r"""(?i)\b(?:handle(?:func)?|route|get|post|put|patch|delete|subscribe|listen|consume|on)"""
-                          r"""\s*\(\s*["'`][^"'`\n]{1,160}["'`]\s*,\s*(?:\w+\.)*(\w+)""")
+REGISTRATION = re.compile(r"""(?i)\b(handle(?:func)?|route|get|post|put|patch|delete|subscribe|listen|consume|on)"""
+                          r"""\s*\(\s*["'`]([^"'`\n]{1,160})["'`]\s*,\s*([^;{}\n]{1,300})""")
 
 
-def follow_handlers(db, seeds, seen, stats):
+def registrations(body, question):
+    """Textual candidates for indexed lookups. Only the live Go parser establishes call arguments."""
+    candidates = []
+    for match in REGISTRATION.finditer(body):
+        method, path, args = match.groups()
+        if PROBE.search(path) and not OPERATIONS.search(question):
+            continue
+        # Take the last argument, including common one-level middleware wrappers.
+        args = args.split("//", 1)[0].split(").")[0].rsplit(",", 1)[-1]
+        names = re.findall(r"\b[A-Za-z_]\w*\b", args)
+        if not names or names[-1] in ("func", "nil", "true", "false"):
+            continue
+        handler = names[-1]
+        explicit = path.lower() in question.lower() or handler.lower() in question.lower()
+        action = method.lower() in ("post", "put", "patch", "subscribe", "consume", "listen")
+        candidates.append((not explicit, not action, match.start(), path, handler))
+    return sorted(candidates)
+
+
+def request_hint(hits, question):
+    """Keep both teaching passes focused on the same candidate operation."""
+    definitions = {(repo, name) for repo, path, _, _, body in hits
+                   if path.endswith(".go") and not is_test(path)
+                   for name in GO_FUNC.findall(body)}
+    candidates = [((rank[0], (hit[0], rank[4]) not in definitions, rank[1]), i, rank[3], rank[4])
+                  for i, hit in enumerate(hits, 1)
+                  if hit[1].endswith(".go") and not is_test(hit[1])
+                  for rank in registrations(hit[4], question)]
+    if not candidates:
+        return ""
+    _, i, path, handler = min(candidates, key=lambda row: row[0])
+    return f"Possible example in excerpt {i}: {path} with {handler}. Check the binding before tracing it."
+
+
+def follow_handlers(db, seeds, seen, stats, question=""):
     """Follow registration arguments and named calls without guessing between implementations."""
-    frontier = list(seeds)
+    frontier = sorted(seeds, key=lambda row: not registrations(row[4], question))
     inspected = set()
     for _ in range(3):
         next_rows = []
         for repo, path, _, _, body in frontier:
             if is_test(path) or not path.endswith(".go"):
                 continue
-            names = REGISTRATION.findall(body)
+            names = [candidate[-1] for candidate in registrations(body, question)]
             names.extend(re.findall(r"\b([a-zA-Z_]\w{2,})\s*\(", body))
             for name in list(dict.fromkeys(names))[:10]:
                 if (repo, name) in inspected or name in ("func", "len", "make", "append", "new"):
                     continue
+                if not OPERATIONS.search(question) and name.lower() in (
+                        "info", "infof", "debug", "debugf", "warn", "warnf", "error", "errorf", "fatal", "log"):
+                    continue
                 inspected.add((repo, name))
                 found = db.execute("""SELECT repo,path,a,b,body FROM chunks WHERE symbol=? AND repo=?
                                       ORDER BY path,a LIMIT 8""", (name, repo)).fetchall()
-                declaration = r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?" + re.escape(name) + r"\s*[\[(]"
                 matches = [row for row in found if row[1].endswith(".go") and not is_test(row[1])
-                           and re.search(declaration, row[4])]
+                           and not support_file(row[1], question)
+                           and name in GO_FUNC.findall(row[4])]
                 if len(found) == 8 or len(matches) != 1 or matches[0][:3] in seen:
                     continue
                 seen.add(matches[0][:3])
@@ -338,13 +394,13 @@ def follow_handlers(db, seeds, seen, stats):
         frontier = next_rows
 
 
-def investigate_rows(db, rows, targets, stats, *, architecture=False):
+def investigate_rows(db, rows, targets, stats, *, architecture=False, question=""):
     """Follow a few implementation references without another embedding or vector scan."""
     seeds = list(islice(rows, max(4 if architecture else 3, len(targets))))
     yield from seeds
     seen = {(r, p, a) for r, p, a, _, _ in seeds}
     if architecture:
-        for row in follow_handlers(db, seeds, seen, stats):
+        for row in follow_handlers(db, seeds, seen, stats, question):
             yield row
             seeds.append(row)
     looked_up = set()
@@ -361,6 +417,7 @@ def investigate_rows(db, rows, targets, stats, *, architecture=False):
             found = db.execute("""SELECT repo,path,a,b,body FROM chunks WHERE symbol=? AND repo=?
                                   ORDER BY path,a LIMIT 3""", (name, repo)).fetchall()
             matches = [row for row in found if not is_test(row[1]) and row[1].endswith(".go")
+                       and not (architecture and support_file(row[1], question))
                        and re.search(r"\b(?:type|const|var)\s+" + re.escape(name) + r"\b", row[4])]
             if len(matches) == 1 and matches[0][:3] not in seen:
                 seen.add(matches[0][:3])

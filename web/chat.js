@@ -69,13 +69,15 @@ function pick(thread) {
   scope.value = thread.repo;
   $('style').value = thread.style;
   $('quality').value = thread.quality;
+  $('diagrams').value = thread.diagrams;
   if (matchMedia('(max-width:800px)').matches) document.body.classList.remove('fold');
   $('notice').textContent = '';
   render();
   q.focus();
 }
 function fresh(repo = '') {
-  pick({repo, turns:[], style:'auto', quality:active?.quality || 'detailed', draft:''});
+  pick({repo, turns:[], style:'auto', quality:active?.quality || 'detailed',
+        diagrams:active?.diagrams || 'auto', draft:''});
 }
 function title(t) {
   return t.turns[0]?.question || 'New chat';
@@ -116,12 +118,19 @@ function ideas() {
     ['code','Find a function or symbol','…','auto'],
     ['flow','Find a route or event','…','auto']
   ] : [
+    ['learn','Teach me a service from scratch',
+      'Teach me … from scratch as a new engineer. Start with the business problem and explain the key concepts in plain language. ' +
+      'How does the service start? Walk through one realistic request, including validation, state changes, dependencies, output and failure handling. ' +
+      'Explain why the steps matter. Separate what the code shows from assumptions and missing evidence.', 'learn', {service:true,quality:'detailed'}],
     ['learn','Explain a concept from first principles','Teach me how … works here, starting with the underlying concept. Walk through an example.','learn'],
     ['flow','Map a service and trace a request','Draw high-level and implementation diagrams for … . Explain its purpose, then trace one request, data changes, failure paths and missing links.','architecture'],
     ['code','Walk through an implementation','Walk through … with a concrete input. Explain the branches, output and failure paths.','deep']
   ];
-  for (const [glyph, label, text, style] of choices) {
-    const b = button(label, glyph, () => prompt(text,style),'idea');
+  for (const [glyph, label, text, style, options] of choices) {
+    const b = button(label, glyph, () => {
+      if (options?.quality) $('quality').value = active.quality = options.quality;
+      prompt(options?.service && active.repo ? text.replace('…', active.repo) : text, style);
+    },'idea');
     b.append(el('span','',label),icon('arrow'));
     $('ideas').append(b);
   }
@@ -243,6 +252,7 @@ function diagnostics(result) {
   if (s.followed) notes.push('Followed ' + s.followed + ' local function definitions.');
   if (s.uncited) notes.push('Requested repositories missing from the prose · ' + s.uncited);
   if (s.rejected) notes.push('First pass rejected ' + s.rejected + ' · ' + s.reasons.join(', '));
+  if (s.second_reasons?.length) notes.push('Second pass · ' + s.second_reasons.join(', '));
   if (skipped) notes.push(skipped + ' omitted after source checks.');
   if (s.gaps?.length) notes.push('Sections without a separate paragraph · ' + s.gaps.join(', '));
   if (s.load_duration) notes.push('Model loading · ' + (s.load_duration/1e9).toFixed(2) + ' s');
@@ -270,7 +280,11 @@ function turnView(turn) {
       const missing = targets.filter(name => !hits.some(hit => hit[0] === name));
       if (missing.length) box.append(el('div','warning','No excerpts selected for ' + missing.join(', ')));
     }
-    if (turn.result.diagram) box.append(turn.map ??= flowMap(turn.result, panel));
+    if (warning) box.append(el('div','warning', (blocks.length ? '' : 'No usable explanation. ') + warning));
+    const gaps = turn.result.stats?.lesson_gaps;
+    if (!turn.pending && gaps?.length) {
+      box.append(el('div','scopeNote','Partial lesson. Missing sections · ' + gaps.join(', ')));
+    }
     let section = '';
     for (const block of blocks) {
       if (section !== block.section && block.section !== 'Answer') box.append(el('h3','',block.section));
@@ -278,13 +292,16 @@ function turnView(turn) {
       box.append(paragraph(block, panel));
     }
     if (turn.pending) {
-      const message = blocks.length ? 'Checking missing sections and sources…' : 'Sources ready · Writing the explanation locally…';
+      const message = blocks.length ? 'Working on the remaining sections…' : 'Sources ready · Writing the explanation locally…';
       turn.wait = el('div','wait',message);
-      box.append(turn.wait,panel);
+      box.append(turn.wait);
+    }
+    if (turn.result.diagram && (session.lexical || blocks.length)) box.append(turn.map ??= flowMap(turn.result, panel));
+    if (turn.pending) {
+      box.append(panel);
       return box;
     }
-    if (warning) box.append(el('div','warning',warning));
-    else if (skipped || turn.result.stats?.supplement_failed) {
+    if (!warning && (skipped || turn.result.stats?.supplement_failed)) {
       const message = skipped ? skipped + (skipped === 1 ? ' paragraph was' : ' paragraphs were') +
         ' omitted after source checks. Open the timing details for the reason.' :
         'The additional explanation could not be completed. The first answer is shown.';
@@ -294,12 +311,13 @@ function turnView(turn) {
       box.append(el('h3','','Source guide · static matches'));
       for (const note of outline) box.append(paragraph(note, panel));
     }
-    if (!blocks.length && !outline && !turn.result.diagram) panel.open = panel.children[1].open = true;
+    if (session.lexical && !turn.result.diagram) panel.open = panel.children[1].open = true;
     box.append(panel);
     if (turn.result.stats && !session.lexical) box.append(diagnostics(turn.result));
-    if (blocks.length || turn.result.diagram) {
+    if (blocks.length || (session.lexical && turn.result.diagram)) {
       const copy = button('Copy answer with references','copy', async () => {
         const parts = [];
+        for (const b of blocks) parts.push(b.section+'\n'+b.text+' '+b.sources.map(i=>'['+i+']').join(' '));
         if (turn.result.diagram) {
           for (const [key,label] of [['path','Candidate path'],['system','Service map'],['code','Implementation map']]) {
             if (!turn.result.diagram[key].length) continue;
@@ -309,7 +327,6 @@ function turnView(turn) {
             }
           }
         }
-        for (const b of blocks) parts.push(b.section+'\n'+b.text+' '+b.sources.map(i=>'['+i+']').join(' '));
         const text = parts.join('\n\n');
         const refs = hits.map(([r,f,a,b],i) => '['+(i+1)+'] '+r+'/'+f+':'+a+'-'+b);
         try {
@@ -360,11 +377,12 @@ async function send(event) {
   q.value = t.draft = '';
   render();
   try {
-    turn.result = await api('/ask',{question,style:t.style,quality:t.quality,repo:t.repo || null,history}, data => {
+    turn.result = await api('/ask',{question,style:t.style,quality:t.quality,diagrams:t.diagrams,repo:t.repo || null,history}, data => {
       turn.result = data;
+      if (data.model) showModel(data.model);
       if (t === active) render(!turn.panel);
     }, seconds => {
-      if (turn.wait) turn.wait.textContent = (turn.result.blocks.length ? 'Checking missing sections' : 'Writing the explanation locally') + ' · ' + seconds + ' s';
+      if (turn.wait) turn.wait.textContent = (turn.result.blocks.length ? 'Working on the remaining sections' : 'Writing the explanation locally') + ' · ' + seconds + ' s';
     });
   } catch (e) {
     const error = e instanceof TypeError ? 'Connection lost. Check the local RepoMind terminal.' : e.message;
@@ -388,6 +406,7 @@ scope.onchange = () => {
 };
 $('style').onchange = () => active.style = $('style').value;
 $('quality').onchange = () => active.quality = $('quality').value;
+$('diagrams').onchange = () => active.diagrams = $('diagrams').value;
 q.oninput = updateInput;
 q.onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
@@ -400,13 +419,19 @@ document.onkeydown = e => {
   if (e.key === 'Escape' && matchMedia('(max-width:800px)').matches) document.body.classList.remove('fold');
 };
 $('composer').onsubmit = send;
+function showModel(model) {
+  $('model').lastChild.textContent = model ? 'Gemma 4 · ' + model.split(':')[1].toUpperCase() : 'Offline search';
+  $('modelNote').hidden = !model || model === session.requested;
+  $('modelNote').textContent = $('modelNote').hidden ? '' :
+    session.requested + ' is unavailable locally. Using ' + model + ' for this chat.';
+}
 fresh();
 api('/session',{}).then(data => {
   session = data;
   for (const repo of data.repos) scope.add(new Option(repo,repo));
   $('connection').className = 'ready';
   $('connection').lastChild.textContent = data.repos.length+' '+(data.repos.length===1?'repository':'repositories')+' · Local';
-  $('model').lastChild.textContent = data.lexical ? 'Offline search' : 'Gemma 4 · ' + data.model.split(':')[1].toUpperCase();
+  showModel(data.model);
   $('stylePicker').hidden = data.lexical;
   $('qualityPicker').hidden = data.lexical;
   if (data.lexical) {

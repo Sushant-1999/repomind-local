@@ -109,3 +109,22 @@ func Register() {
 		}
 	}
 }
+
+func TestOneBindingPerRegistration(t *testing.T) {
+	src := `package sample
+func Setup(){
+    r.GET("/health", Probe)
+    r.POST("/orders",
+        checkUser, service.Create)
+    r.GET(path, Other)
+    r.PUT("/orders", wrap(service.Update))
+}`
+	if len(analyze(src)[0].Bindings) != 0 {
+		t.Fatal("unexpected persistent bindings")
+	}
+	got := analyzeMode(src, true)[0].Bindings
+	if len(got) != 2 || got[0] != (binding{"GET", "/health", "Probe", 3, 3}) ||
+		got[1] != (binding{"POST", "/orders", "service.Create", 4, 5}) {
+		t.Fatal(got)
+	}
+}

@@ -17,12 +17,20 @@ import (
 )
 
 type part struct {
-	Start int
-	End   int
-	Name  string
-	Calls []string
-	Keys  []string
-	Facts []fact
+	Start    int
+	End      int
+	Name     string
+	Calls    []string
+	Keys     []string
+	Facts    []fact
+	Bindings []binding `json:",omitempty"`
+}
+
+// A literal and named last argument of one registration expression.
+// Only used on checked files while preparing an answer.
+type binding struct {
+	Method, Path, Handler string
+	Start, End            int
 }
 
 type fact struct {
@@ -152,7 +160,11 @@ func analyzeMode(src string, diagram bool) []part {
 					switch strings.ToLower(name) {
 					case "handle", "handlefunc", "route", "get", "post", "put", "delete", "patch", "listen", "subscribe", "consume", "on":
 						last := x.Args[len(x.Args)-1]
-						add("argument", exprName(last), last.Pos())
+						handler := exprName(last)
+						add("argument", handler, last.Pos())
+						if handler != "" && len(handler) <= 160 && strings.HasPrefix(arg, "/") {
+							p.Bindings = append(p.Bindings, binding{name, arg, handler, line(x.Pos()), line(x.End())})
+						}
 					}
 				}
 				switch strings.ToLower(name) {

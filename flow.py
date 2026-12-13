@@ -7,7 +7,6 @@ import evidence
 BOUNDARIES = {"serves": "route", "requests": "request", "produces": "publish",
               "consumes": "listen", "writes": "write", "reads": "read"}
 ACTIONS = {"invoke": "calls", "branch": "condition", "return": "exit", "argument": "passes"}
-GO_FUNC = re.compile(r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?(\w+)\s*(?:\[|\()")
 
 
 def edge(left, label, right, refs, *, possible=False, line=None):
@@ -19,7 +18,7 @@ def visible_facts(hit, parts):
     _, path, start, end, body = hit
     lines = body.split("\n")
     if parts:
-        names = set(GO_FUNC.findall(body))
+        names = set(evidence.GO_FUNC.findall(body))
         for part in parts:
             if part["Start"] > end or part["End"] < start:
                 continue
@@ -55,40 +54,81 @@ def visible_facts(hit, parts):
                 yield path, kind, table, n, True
 
 
-def candidate_path(links):
-    """One bounded path of same-repository name matches. Do not join event peers."""
-    best = []
+def bindings(hit, parts):
+    """Only pair a path with its own handler, with the whole registration in view."""
+    _, _, start, end, body = hit
+    lines = body.split("\n")
+    for part in parts or ():
+        for binding in part.get("Bindings", ()):
+            a, b = binding["Start"], binding["End"]
+            if not start <= a <= b <= end:
+                continue
+            path, handler = binding["Path"], binding["Handler"]
+            text = "\n".join(lines[a-start:b-start+1])
+            if not path.isprintable() or path not in text or handler not in text:
+                continue
+            method = binding["Method"].upper()
+            label = method + " " + path if method in ("GET", "POST", "PUT", "PATCH", "DELETE") else path
+            yield a, b, label, handler, path
 
-    def extend(node, path, visited):
-        nonlocal best
-        if len(path) > len(best):
-            best = path
+
+def candidate_path(links, question=""):
+    """One bounded path of same-repository name matches. Do not join event peers."""
+    best, score = [], 0
+
+    def extend(node, path, visited, weight):
+        nonlocal best, score
+        if weight > score:
+            best, score = path, weight
         if len(path) == 4:
             return
-        for target, item in links.get(node, [])[:4]:
+        for target, item in links.get(node, [])[:6]:
             if target not in visited:
-                extend(target, path + [item], visited | {target})
+                bonus = 6 if item["label"] == "argument" else 0
+                if item["left"].startswith(("POST ", "PUT ", "PATCH ")):
+                    bonus += 2
+                if item["right"].lower() in question.lower() or item["left"].split()[-1].lower() in question.lower():
+                    bonus += 8
+                extend(target, path + [item], visited | {target}, weight + bonus + 1)
 
     for node in links:
-        extend(node, [], {node})
+        extend(node, [], {node}, 0)
     return best
 
 
-def build(hits, parsed):
+def build(hits, parsed, question=""):
     contracts, definitions = defaultdict(list), defaultdict(list)
     components, code, calls, files = [], [], [], {}
+    routed = set()
+    operations = evidence.OPERATIONS.search(question)
     for i, hit in enumerate(hits, 1):
         repo, path, _, _, body = hit
-        if evidence.is_test(path):
+        if evidence.is_test(path) or evidence.support_file(path, question):
             continue
         files.setdefault((repo, path), i)
-        names = (GO_FUNC if path.endswith(".go") else evidence.DEF).findall(body)
+        names = (evidence.GO_FUNC if path.endswith(".go") else evidence.DEF).findall(body)
         for name in names[:8]:
             definitions[repo, name].append(i)
         steps = []
-        for caller, kind, term, line, possible in visible_facts(hit, parsed.get((repo, path))):
+        parts = parsed.get((repo, path))
+        registered = list(bindings(hit, parts))
+        for a, _, label, handler, route in registered:
+            # Keep the span for suppressing raw argument facts even for a hidden probe.
+            if evidence.PROBE.search(route) and not operations:
+                continue
+            routed.add((repo, route))
+            calls.append((i, label, "argument", handler.rsplit(".", 1)[-1]))
+            steps.append(edge(label, "argument", handler, [i], line=a))
+        for caller, kind, term, line, possible in visible_facts(hit, parts):
+            if not operations and (evidence.PROBE.search(term) or
+                    re.search(r"(?:^|\.)(?:log(?:ger)?|Infof?|Debugf?|Warnf?|Errorf?|Fatalf?)\b", term, re.I)):
+                continue
+            if kind in ("invoke", "argument") and any(a <= line <= b for a, b, *_ in registered):
+                continue
             if kind in BOUNDARIES:
                 contracts[kind, term].append((repo, i, line, possible))
+                if kind == "serves" and (repo, term) in routed:
+                    continue
             elif kind in ("invoke", "argument") and caller != path:
                 calls.append((i, caller, kind, term.rsplit(".", 1)[-1]))
             if kind == "invoke" and term in ("len", "make", "append", "string", "int", "new"):
@@ -96,12 +136,9 @@ def build(hits, parsed):
             label = BOUNDARIES.get(kind) or ACTIONS[kind]
             steps.append(edge(caller, label, term, [i], possible=possible, line=line))
         steps.sort(key=lambda item: item["line"])
-        # Keep the exit visible even in a long handler.
-        if len(steps) > 5:
-            steps = steps[:4] + steps[-1:]
         if not steps and names:
             steps.append(edge(path, "declares", names[0], [i], possible=not parsed.get((repo, path))))
-        code.extend(steps)
+        code.append(steps)
 
     # Draw separate edges. Even two matching contracts in one service do
     # not establish that its listener invokes its publisher.
@@ -115,11 +152,16 @@ def build(hits, parsed):
                     if repo != other and (repo, term, other) not in paired:
                         paired.add((repo, term, other))
                         components.append(edge(repo, term, other, [i, j], possible=True))
-    seen = set()
+    seen, routes = set(), defaultdict(int)
+    all_routes = re.search(r"\b(?:list|all|every)\s+(?:the\s+)?(?:routes|endpoints|apis)\b", question, re.I)
     for (kind, term), entries in contracts.items():
         for repo, i, line, possible in entries:
             if (repo, kind, term) in seen or any(term == t and repo in (a, b) for a, t, b in paired):
                 continue
+            if kind == "serves":
+                if not all_routes and routes[repo] >= 2 and term.lower() not in question.lower():
+                    continue
+                routes[repo] += 1
             seen.add((repo, kind, term))
             inbound = kind in ("serves", "consumes", "reads")
             left, right = (term, repo) if inbound else (repo, term)
@@ -141,7 +183,21 @@ def build(hits, parsed):
     for (repo, path), i in files.items():
         if repo not in covered:
             components.append(edge(repo, "contains", path, [i]))
-    return {"system": components[:10], "code": code[:24], "path": candidate_path(links)}
+    trail = candidate_path(links, question)
+    order = list(dict.fromkeys(i for item in trail for i in item["sources"]))
+    # Preserve the selected registration or call even when it follows many other routes.
+    selected = {(item["sources"][0], item["left"], item["right"]) for item in trail}
+    rows = []
+    for steps in code:
+        if len(steps) > 5:
+            keep = {0, 1, 2, len(steps)-1}
+            chosen = next((j for j, item in enumerate(steps) if
+                           (item["sources"][0], item["left"], item["right"].rsplit(".", 1)[-1]) in selected), 3)
+            keep.add(3 if chosen in keep else chosen)
+            steps = [steps[j] for j in sorted(keep)]
+        rows.extend(steps)
+    rows.sort(key=lambda item: order.index(item["sources"][0]) if item["sources"][0] in order else len(order))
+    return {"system": components[:10], "code": rows[:24], "path": trail}
 
 
 def render(diagram):

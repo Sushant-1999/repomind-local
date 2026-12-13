@@ -13,6 +13,33 @@ import time
 import repomind as rm
 
 
+def lesson_report(answer):
+    """Smoke check for prose coverage on the disposable English bakery fixture."""
+    refs = set(re.findall(r"^\[(\d+)\] bakery/.+:\d+-\d+$", answer, re.M))
+    words = {}
+    section = None
+    for line in answer.splitlines():
+        if line in ("Service map", "Implementation map", "Possible local path by name"):
+            print("FAIL: a diagram appeared in the text-only lesson.")
+            return False
+        if line in rm.answers.SECTIONS:
+            section = line
+        elif section and re.search(r"\[\d+\]$", line):
+            ids = set(re.findall(r"\[(\d+)\]", line))
+            if ids and ids <= refs:
+                words[section] = words.get(section, 0) + len(re.findall(r"\b[A-Za-z]+\b", line))
+    print(f"Cited lesson · {sum(words.values())} words · {words.get('Concepts', 0)} in Concepts")
+    missing = [s for s in ("Purpose", "Concepts", "Example") if not words.get(s)]
+    if missing:
+        print("FAIL: missing cited sections — " + ", ".join(missing))
+        return False
+    if words["Concepts"] < 20 or sum(words.values()) < 80:
+        print("FAIL: expected at least 80 cited words, including 20 explaining concepts.")
+        return False
+    print("PASS: cited text-only lesson. Check the reasoning manually. No broker delivery is demonstrated.")
+    return True
+
+
 def architecture_report(answer):
     """Score observable features of the synthetic CLI answer, without grading its reasoning."""
     split = re.split(r"^=== (gemma4:(?:12b|26b)) ===$", answer, flags=re.M)
@@ -79,9 +106,12 @@ def run(base, count):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--review-lesson", action="store_true", help="check the synthetic text-only lesson on stdin")
     parser.add_argument("--review-architecture", action="store_true", help="review synthetic demo output on stdin")
     parser.add_argument("--files-per-repo", type=int, default=1000)
     args = parser.parse_args()
+    if args.review_lesson:
+        sys.exit(0 if lesson_report(sys.stdin.read(64000)) else 1)
     if args.review_architecture:
         architecture_report(sys.stdin.read(64000))
         sys.exit(0)

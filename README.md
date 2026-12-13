@@ -36,6 +36,7 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 | --- | --- |
 | `./office-setup.sh --check` | Check FTS5, local tags, embedding dimensions and a direct arithmetic chat request |
 | `./office-setup.sh --models` | Repeat only the model demo including the checks |
+| `./office-setup.sh --teach` | Ask the selected model to teach a service from scratch and check for cited prose without a diagram |
 | `./office-setup.sh --architecture` | Test a three-service question with Gemma and an unrelated fourth repository |
 | `./office-setup.sh --compare` | Ask both installed chat models about the same three services and compare prose coverage |
 | `./office-setup.sh --offline` | Build, test and run only the offline demo |
@@ -44,6 +45,21 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 Run `./office-setup.sh --architecture` after setup to check retrieval and answer formatting with the installed local model. This uses disposable fixtures only. Check that bakery, courier and receipts appear in the references and archive stays out. Look for two candidate events, `bread.ready` and `delivery.done`. The code never shows who supplies the delivery callback. A claim that the complete flow runs in production is unsupported. The coverage report counts services cited in the answer, events named, and separate sections for Concepts, Execution flow, Example and Limits. These checks measure coverage only. Read the answer to judge accuracy.
 
 If embeddings work but chat fails, run `./office-setup.sh --check` and check the specific error. Chat requests use [Ollama's thinking control](https://docs.ollama.com/capabilities/thinking) to request final text directly. RepoMind rejects truncated output, thinking without an answer, unexpected tool requests and mismatched model tags. Verify the approved server version and exact local tags before trying again. Never paste model internals or company source into an issue.
+
+### Recover a missing chat model
+
+If the old tab shows `Missing or nonlocal model` and zero answer time, retrieval may have worked while generation never started. Stop RepoMind with Ctrl+C, leave the approved local Ollama server running and check its inventory. From the updated checkout, use the following if `gemma4:12b` and `embeddinggemma-2:270m` are available locally.
+
+~~~sh
+OLLAMA_HOST=127.0.0.1:11434 ollama list
+./setup.sh
+export REPOMIND_CHAT_MODEL=gemma4:12b
+./office-setup.sh --teach
+~~~
+
+This test checks the exact selected tag, embeddings and chat, then uses a disposable bakery example. It requires cited Purpose, Concepts and Example sections, at least 80 cited words including 20 in Concepts, and no map. Read the output to judge whether the explanation distinguishes registering a handler from processing a request and sending an event from receiving it. The test measures coverage and cannot establish accuracy. It leaves your registered repositories and index untouched.
+
+When the check passes, run `./rmind chat` from the same terminal. Browser chat checks the model inventory before opening. If the requested 26B tag is unavailable locally and an eligible local 12B is present, chat switches to 12B and tells you in the terminal and the tab. A missing embedding model or no usable chat model stops startup. The CLI `ask`, `doctor` and setup checks require the selected tag. To check 26B specifically, run `REPOMIND_CHAT_MODEL=gemma4:26b ./office-setup.sh --check`. No model is downloaded automatically.
 
 ## Chat with your repositories
 
@@ -70,15 +86,23 @@ Select a repository in the upper right for a focused walkthrough. Choose **All r
 
 Replace demo identifiers with terms in your own repositories. You can switch styles for follow-ups. For example, after a high-level overview, ask “What happens to that input on the error path?” For a different topic start a new chat. To see only matching code without inference, use `./rmind --lexical chat` after a lexical sync. The terminal also accepts `./rmind ask 'Explain DispatchBread' --style learn` with styles `auto`, `learn`, `architecture`, `deep` and `debug`.
 
+### Learn a service from scratch
+
+Select the repository in a new chat and click **Teach me a service from scratch**. RepoMind fills in the selected name and chooses **Detailed**. Edit the question if you like, then press Enter. If you prefer to write your own, try “Teach me this service from scratch. Who needs it and why? Explain the key concepts, startup and external dependencies. Walk through one realistic request including validation, state changes and failures. Separate confirmed behavior from assumptions.”
+
+The first part covers purpose, concepts, components and startup. While you read it, a second local request covers processing, data, an example, failures and missing evidence. You can use **Deep dive** for this too. “Only theory” asks for plain-language reasoning and a conceptual example. If the question also asks for startup or failure handling, those topics stay in the lesson. A partial lesson lists missing core sections.
+
 ### Diagrams and walkthroughs
 
 Ask “Explain the end-to-end flow of the bakery service. Show high-level and implementation diagrams. Trace one order through the code, including an error.” Use your registered alias. **Teach me** and **Architecture** both support diagrams. Select **Detailed** for the full walkthrough.
 
+**Diagrams · Auto** draws a map when you ask for one. **Text only** disables it, and **Include diagrams** requests a map alongside the explanation. “No diagrams” and “only theory” override an earlier diagram request in the same question, even with **Include diagrams** selected. The CLI equivalents are `--diagrams auto`, `--diagrams off` and `--diagrams on`.
+
 * **High level** shows service boundaries, matching contracts and, when available, one candidate path inside a service. Dashed arrows mark inferred links. Passing a callback and calling it are different steps. Independent matches do not establish a single working pipeline.
 * **Implementation** groups calls, conditions and returns by excerpt. Go receives the most detail. Text patterns and file membership provide limited information for other languages. Click a numbered reference to open the source. Where a line is known its number is highlighted.
-* The browser shows verified excerpts and diagrams before local generation finishes. If a second pass is needed, you can read the checked paragraphs while it runs. The source guide can explain what to check when the model misses a boundary. Verify important claims against the files. The map samples the selected ranges and can miss indirect calls and runtime configuration.
+* The browser makes verified excerpts available while it writes. Checked paragraphs appear above the map. If there is no usable answer, the browser shows the failure and keeps the sources available for inspection. The map samples selected ranges and can miss indirect calls and runtime configuration. Check important claims against the files.
 
-After a lexical sync, `./rmind --lexical chat` can draw the same kinds of source maps with no model calls. Search results may differ between the two indexes. The regular `ask` command prints text diagrams before the generated answer.
+After a lexical sync, `./rmind --lexical chat` can draw the same kinds of source maps with no model calls. Search results may differ between the two indexes. The regular `ask` command prints requested diagrams after the generated answer.
 
 ### Compare 12B and 26B locally
 
@@ -239,6 +263,6 @@ To stop indexing a repo, remove its alias from the private repos.json when no co
 
 - Sync checks file metadata and rehashes changed candidates. Use --full if timestamps are unreliable. It replaces only changed files and removes missing entries in a transaction. A failed sync rolls back. Changing the embedding digest requires sync --rebuild or fresh state. After upgrading from v0.2 start with a new directory. Never copy old indexes into this checkout.
 - Go declarations produce symbols, syntactic calls and literals. Invalid Go and other languages fall back to line chunks. The map groups paths and symbols by repository. Links are candidate matches on short names and shared literals. They do not resolve types, deployment config, routing or runtime traces.
-- Hybrid retrieval combines FTS5 BM25 with cosine rankings and follows candidate links. Chat uses up to three hops. Each file contributes at most two excerpts. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
+- Hybrid retrieval combines FTS5 BM25 with cosine rankings and follows candidate links. Chat uses up to three hops. Each file contributes at most two excerpts, or four for overviews and diagrams. The Go scorer streams all vectors and keeps 64 candidates. Search remains linear in vector count. It uses bounded memory for scoring. No accuracy or latency guarantee is implied.
 - Ask and chat check current source ranges, paragraph citations, lexical overlap and backtick quotations. Always open the referenced lines to verify a claim. The model has no shell tools. There is no autonomous agent, persistent conversation memory or scheduled job.
 - Before expanding, test ten known questions including missing features, errors and cross-repo paths. Compare top five hits with source truth. Track first and second sync durations, warm retrieval time with bench, model answer time and memory pressure. Add repos in small batches only after the results are useful.

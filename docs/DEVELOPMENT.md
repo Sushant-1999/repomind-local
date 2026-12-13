@@ -10,7 +10,7 @@ git diff --check
 git status --short --branch --ignored --untracked-files=all
 ```
 
-Setup checks Python, runs all Go tests, builds .build/engine, probes FTS5 and runs unittest discovery. The demo registers two temporary repositories, syncs twice and checks the producer and listener paths. Confirm zero changed files on the second pass. Both scripts use private temporary fixtures for tests. Never pass `--models` for offline verification.
+Setup checks Python, runs all Go tests, builds .build/engine, probes FTS5 and runs unittest discovery. The demo registers two temporary repositories, syncs twice and checks the producer and listener paths. Confirm zero changed files on the second pass. Both scripts use private temporary fixtures for tests. For offline verification, run the demo without flags. The model evaluation options require an approved local server.
 
 To isolate a failure, run the individual suites.
 
@@ -41,7 +41,7 @@ A sync is complete when the transaction commits. Progress output alone does not 
 
 ## Continuation branch checks
 
-The Go suite contains five tests, including a check that diagram-only facts stay out of the index. The Python suite covers simulated HTTP responses, migration rollback, metadata skips, cache reuse, graph scope, investigations, evidence checks, repeat sync and mock hybrid chat. The module/route integration case requires the Go helper. Doctor reports the active engine and version details.
+The Go suite contains six tests, including a check that diagram-only facts stay out of the index. The Python suite covers simulated HTTP responses, migration rollback, metadata skips, cache reuse, graph scope, investigations, evidence checks, repeat sync and mock hybrid chat. The module/route integration case requires the Go helper. Doctor reports the active engine and version details.
 
 The expanded demo checks both unchanged counts, index health, graph roles, investigation and retrieval. Run the larger deterministic fixture separately.
 
@@ -56,3 +56,5 @@ For a private existing index, opening the database upgrades its schema. Run sync
 ## Chat checks
 
 The offline suite sends HTTP requests through in-memory streams and uses simulated model responses. It checks access controls, stale evidence, follow-ups, ranking, scope, formatting and partial answers. For a manual browser check with disposable registered fixtures, run `./rmind --lexical chat` after a lexical sync. Confirm that a search opens a source excerpt, a scope change starts a fresh conversation and a reload clears the chat list and requires the full private link again. Ask for a service diagram, switch between the two views and check the source line links. Stop the listener with Ctrl+C. Use synthetic inputs for model evaluation. Confirm that a valid citation opens the correct lines and that the explanation distinguishes candidate links from runtime guarantees.
+
+For a teaching regression check on the approved model host, run `./office-setup.sh --teach`. The synthetic question asks for a diagram and ends by requesting only theory. Check for plain-language purpose, concepts and a worked example with references. Review the actual reasoning even when the check passes. The offline tests simulate missing and remote model tags, prose-only intent, checks on both teaching passes and a busy router with probes and logger helpers. They do not measure actual Gemma quality.

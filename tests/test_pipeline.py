@@ -435,3 +435,87 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(first.args, second.args)
             for tag in rm.llm.CHAT_MODELS:
                 self.assertIn(tag, errors.getvalue())
+
+    def test_unavailable_26b_yields_actual_12b_lesson_without_source_map(self):
+        import json
+        self.track("orders", "README.md", "Orders accepts customer orders for the warehouse.")
+        tags = [{"name": t, "digest": "v1"} for t in (rm.llm.EMBED, rm.llm.CHAT)]
+        chats, previews = [], []
+
+        def api(route, payload=None):
+            if route == "tags":
+                return {"models": tags}
+            if route == "embed":
+                self.assertEqual(payload["model"], rm.llm.EMBED)
+                return {"embeddings": [[0, 1] for _ in payload["input"]]}
+            self.assertEqual(payload["model"], rm.llm.CHAT)
+            chats.append(payload)
+            self.assertIn("theory only", payload["messages"][0]["content"])
+            self.assertNotIn("Implementation map", payload["messages"][1]["content"])
+            lesson = {s: [dict(sources=[1], text="Orders " + s)] for s in rm.answers.THEORY}
+            lesson["Concepts"][0]["text"] = ("Orders separates the act of accepting an order from sending a message. "
+                "A publisher announces that work is available. A subscriber can then decide when to process it. "
+                "Publishing alone cannot demonstrate that the later work ran.")
+            return {"done": True, "model": rm.llm.CHAT, "message": {"content": json.dumps(lesson)}}
+
+        with patch.object(rm.llm, "api", side_effect=api), patch.dict(os.environ, REPOMIND_CHAT_MODEL="gemma4:26b"):
+            with closing(rm.open_db(self.state, False)) as db:
+                rm.sync(db, self.repos, self.state, False)
+            request = dict(repo=None, style="deep", quality="detailed", diagrams="on", history=[],
+                           question="Teach me orders from scratch. Show a diagram. Please give only theory dont give diagram")
+            with patch.object(rm.flow, "build", side_effect=AssertionError("diagram requested")):
+                answer = rm.query_chat(self.state, self.repos, False, request, preview=lambda r: previews.append(dict(r)))
+            self.assertEqual(answer["model"], "gemma4:12b")
+            self.assertEqual(answer["stats"]["model"], "gemma4:12b")
+            self.assertEqual(len(chats), 1)
+            self.assertEqual([b["section"] for b in answer["blocks"]], list(rm.answers.THEORY))
+            self.assertEqual(answer["scope"], ["orders"])
+            self.assertNotIn("warning", answer)
+            self.assertTrue(all("diagram" not in r for r in [answer, *previews]))
+            tags.pop()
+            with patch.object(rm, "retrieve", side_effect=AssertionError("unexpected search")), \
+                    self.assertRaisesRegex(rm.OperationError, "No usable local chat model"):
+                rm.query_chat(self.state, self.repos, False, request)
+
+    def test_service_walkthrough_prefers_business_request_over_probes_and_logging(self):
+        self.track("orders", "README.md", "Accept orders and publish to a waiting warehouse.")
+        self.track("orders", "main.go", "package main\nfunc main(){ NewServer() }")
+        self.track("orders", "api/server.go", """package api
+func NewServer(){ log.Info("start"); setupRoutes() }
+func setupRoutes(){
+    r.GET("/health", h.CheckServer)
+    r.GET("/ready", Ready)
+    r.GET("/metrics", Metrics)
+    r.GET("/orders", ListOrders)
+    r.GET("/prices", Prices)
+    r.GET("/catalog", Catalog)
+    r.GET("/products", Products)
+    r.GET("/regions", Regions)
+    r.POST("/orders", auth, h.SubmitOrder) // submit after authorization
+    r.GET("/orders/:id", ViewOrder)
+    r.GET("/orders/:id/details", Details)
+}
+""")
+        self.track("orders", "api/submit.go", "package api\nfunc SubmitOrder(){ CreateOrder() }")
+        self.track("orders", "logger/logger.go", "package logger\nfunc Info(){ bound() }\nfunc bound(){ encode() }")
+        self.track("orders", "AGENTS.md", "Orders service flow")
+        self.sync()
+        question = "Teach me orders from scratch. Draw a diagram and follow one realistic request."
+        hits = rm.retrieve(self.db, question, True, overview=["orders"], architecture=True, quality="detailed")
+        self.assertFalse({"logger/logger.go", "AGENTS.md"} & {h[1] for h in hits})
+        self.assertIn("api/submit.go", {h[1] for h in hits})
+        self.assertIn("SubmitOrder", evidence.request_hint(hits, question))
+        diagram = rm.check_sources(hits, self.repos, diagram=True, question=question)
+        self.assertNotIn("/health", str(diagram["system"]))
+        self.assertNotIn("/metrics", str(diagram["system"]))
+        self.assertLessEqual(sum(e["label"] == "route" for e in diagram["system"]), 2)
+        if rm.engine_available():
+            self.assertEqual(diagram["path"][0]["left"], "POST /orders")
+            self.assertEqual([e["right"] for e in diagram["path"]], ["SubmitOrder", "CreateOrder"])
+            self.assertNotIn("CheckServer", str(diagram["code"]))
+            self.assertTrue(any(e["left"] == "POST /orders" and e["right"] == "h.SubmitOrder"
+                                for e in diagram["code"]))
+            self.assertTrue(any(e["right"] == "order.ready" for e in diagram["system"]))
+            self.assertIn("/health", str(rm.check_sources(hits, self.repos, diagram=True, question="health probes")))
+        direct = rm.retrieve(self.db, "logger Info", True, overview=["orders"], architecture=True)
+        self.assertIn("logger/logger.go", {h[1] for h in direct})
