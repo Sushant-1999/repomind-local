@@ -146,6 +146,40 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(answers.overview_targets("Explain again", "architecture", repos[2], repos, history),
                          (repos[2],))
 
+    def test_new_service_clears_old_questions_and_summaries(self):
+        repos = ["demo-api", "demo-jobs", "demo-web"]
+        history = [dict(question=q, summary="generated") for q in
+                   ("Describe demo-jobs and demo-api", "Go deeper", "Explain demo-web")]
+        self.assertEqual(answers.related_history("Why?", history, repos), history[-1:])
+        self.assertEqual(answers.related_history("Now demo-jobs", history, repos), [])
+        self.assertEqual(answers.overview_targets("Go deeper", "learn", None, repos, history), ["demo-web"])
+        self.assertEqual(answers.overview_targets("Explain demo-api", "learn", None, repos), ["demo-api"])
+
+    def test_flow_schema_covers_both_levels_in_teaching_mode(self):
+        question = "Teach me the end to end flow of bakery with high and low diagrams"
+        self.assertEqual(answers.plan_for(question, "learn", True, ["bakery"]), answers.WALKTHROUGH)
+        self.assertEqual(answers.plan_for(question, "learn", False, ["bakery"]), ())
+        result = {section: [dict(text="DispatchBread " + section, sources=[1])] for section in answers.WALKTHROUGH}
+        stats = {}
+        with patch.object(localmodel, "check"), patch.object(localmodel, "chat", return_value=json.dumps(result)) as chat:
+            blocks, skipped = answers.explain(question, self.hits, "data", "learn", targets=["bakery"], stats=stats)
+        self.assertEqual(tuple(b["section"] for b in blocks), answers.WALKTHROUGH)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(stats["gaps"], [])
+        chat.assert_called_once()
+        self.assertEqual(chat.call_args.kwargs["schema"]["required"], list(answers.WALKTHROUGH))
+        result["Example"][0]["text"] = "DispatchBread uses `invented`."
+        result["Limits"][0]["sources"] = [99]
+        self.assertEqual(answers.parse(json.dumps(result), self.hits)[1], 2)
+
+    def test_near_duplicate_paragraphs_drop_without_rejecting_new_details(self):
+        detail = "DispatchBread sends the order to a topic so a worker may receive it later"
+        blocks = [self.good | {"text": detail + end} for end in
+                  (".", " on.", " when it subscribes to the same topic and a broker routes the message.")]
+        accepted, skipped = answers.parse(json.dumps({"blocks": blocks}), self.hits)
+        self.assertEqual(accepted, [blocks[0], blocks[-1]])
+        self.assertEqual(skipped, 0)
+
 
 class RequestTest(unittest.TestCase):
     def setUp(self):
@@ -175,7 +209,8 @@ class RequestTest(unittest.TestCase):
         for path in server.ASSETS:
             self.assertEqual(self.request(path, "GET")[0], 200)
         self.assertEqual(self.request("/../repomind.py", "GET")[0], 404)
-        self.assertEqual(json.loads(self.request("/session")[1]), {"repos": ["bakery"], "lexical": False})
+        self.assertEqual(json.loads(self.request("/session")[1]),
+                         {"repos": ["bakery"], "lexical": False, "model": localmodel.chat_model()})
         self.assertEqual(self.request()[0], 200)
         self.assertEqual(self.app.query.call_args.args[-1]["question"], "Why?")
 
@@ -204,8 +239,53 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(self.request()[0], 400)
         self.app.query.assert_called_once()
 
+    def test_stream_sends_only_authorized_preview_then_answer(self):
+        def query(*args, preview):
+            data = {"hits": ["source"], "blocks": [], "diagram": {"system": []}}
+            preview(data)
+            self.assertTrue(self.app.gate.locked())
+            preview({"blocks": ["first"]})
+            return data | {"blocks": ["ok"]}
+
+        self.app.query.side_effect = query
+        headers = dict(Accept="application/x-ndjson")
+        self.assertEqual(self.request(**headers, Origin="wrong")[0], 403)
+        self.app.query.assert_not_called()
+        status, body = self.request(**headers)
+        self.assertEqual(status, 200)
+        preview, partial, final = map(json.loads, body.splitlines())
+        self.assertEqual(preview["preview"]["hits"], ["source"])
+        self.assertEqual(partial, {"partial": {"blocks": ["first"]}})
+        self.assertEqual(final, {"answer": {"blocks": ["ok"]}})
+        self.assertFalse(self.app.gate.locked())
+
+    def test_stream_error_preserves_preview_and_releases_gate(self):
+        def query(*args, preview):
+            preview({"hits": []})
+            raise OSError("/private/path")
+
+        self.app.query.side_effect = query
+        _, body = self.request(Accept="application/x-ndjson")
+        preview, final = map(json.loads, body.splitlines())
+        self.assertIn("preview", preview)
+        self.assertIn("error", final)
+        self.assertFalse(self.app.gate.locked())
+
 
 class CoverageTest(unittest.TestCase):
+    def test_comparison_excludes_diagrams_from_prose_scores(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from benchmark import architecture_report
+
+        report = StringIO()
+        with redirect_stdout(report):
+            architecture_report("[1] bakery/main.go:1-4\n  bakery — bread.ready ⇢ courier  [1]\n"
+                                "=== gemma4:12b ===\nLimits\nNo connection shown.\n"
+                                "=== gemma4:26b ===\nExample\nDispatchBread sends bread.ready [1]\n")
+        self.assertIn("0/3 services cited · 0/2 event names", report.getvalue())
+        self.assertIn("1/3 services cited · 1/2 event names", report.getvalue())
+
     def test_architecture_report_grades_answer_separately_from_retrieval(self):
         from contextlib import redirect_stdout
         from io import StringIO

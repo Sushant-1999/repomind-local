@@ -75,3 +75,37 @@ func TestRankTies(t *testing.T) {
 		t.Fatal(ids, err)
 	}
 }
+
+func TestDiagramFactsAreQueryOnly(t *testing.T) {
+	src := `package demo
+//line fake.go:400
+func Register() {
+    router.HandleFunc("/bread", orders.Create)
+    if !ready { return }
+    // bus.Publish("fake", 1)
+}`
+	want := map[fact]bool{
+		{"invoke", "router.HandleFunc", 4}: false,
+		{"argument", "orders.Create", 4}:   false,
+		{"branch", "condition", 5}:         false,
+		{"return", "return", 5}:            false,
+	}
+	for _, f := range analyze(src)[0].Facts {
+		if _, ok := want[f]; ok {
+			t.Fatal("diagram facts leaked into sync", f)
+		}
+	}
+	for _, f := range analyzeMode(src, true)[0].Facts {
+		if f.Line == 6 {
+			t.Fatal("comment treated as executable", f)
+		}
+		if _, ok := want[f]; ok {
+			want[f] = true
+		}
+	}
+	for f, found := range want {
+		if !found {
+			t.Error("missing", f)
+		}
+	}
+}

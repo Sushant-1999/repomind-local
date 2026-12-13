@@ -63,6 +63,10 @@ func literal(e ast.Expr) string {
 }
 
 func analyze(src string) []part {
+	return analyzeMode(src, false)
+}
+
+func analyzeMode(src string, diagram bool) []part {
 	fs := token.NewFileSet()
 	file, err := parser.ParseFile(fs, "input.go", src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
@@ -117,6 +121,14 @@ func analyze(src string) []part {
 		}
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch x := n.(type) {
+			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.RangeStmt, *ast.ForStmt:
+				if diagram {
+					add("branch", "condition", x.Pos())
+				}
+			case *ast.ReturnStmt:
+				if diagram {
+					add("return", "return", x.Pos())
+				}
 			case *ast.CallExpr:
 				full := exprName(x.Fun)
 				name := full[strings.LastIndex(full, ".")+1:]
@@ -125,6 +137,9 @@ func analyze(src string) []part {
 				}
 				p.Calls = append(p.Calls, name)
 				add("calls", name, x.Pos())
+				if diagram {
+					add("invoke", full, x.Pos())
+				}
 				if full != name {
 					add("selector", full, x.Pos())
 				}
@@ -133,6 +148,13 @@ func analyze(src string) []part {
 				}
 				arg := literal(x.Args[0])
 				pos := x.Args[0].Pos()
+				if diagram && arg != "" && len(x.Args) >= 2 {
+					switch strings.ToLower(name) {
+					case "handle", "handlefunc", "route", "get", "post", "put", "delete", "patch", "listen", "subscribe", "consume", "on":
+						last := x.Args[len(x.Args)-1]
+						add("argument", exprName(last), last.Pos())
+					}
+				}
 				switch strings.ToLower(name) {
 				case "send", "publish", "produce", "emit":
 					add("produces", arg, pos)
@@ -257,7 +279,7 @@ func main() {
 			}
 			os.Exit(1)
 		}
-		if enc.Encode(analyze(src)) != nil {
+		if enc.Encode(analyzeMode(src, len(os.Args) == 2 && os.Args[1] == "diagram")) != nil {
 			os.Exit(1)
 		}
 	}

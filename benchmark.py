@@ -15,8 +15,14 @@ import repomind as rm
 
 def architecture_report(answer):
     """Score observable features of the synthetic CLI answer, without grading its reasoning."""
+    split = re.split(r"^=== (gemma4:(?:12b|26b)) ===$", answer, flags=re.M)
+    if len(split) > 1:
+        for tag, body in zip(split[1::2], split[2::2]):
+            print(tag)
+            architecture_report(split[0] + body)
+        return
     refs = dict(re.findall(r"^\[(\d+)\] ([\w.-]+)/.+:\d+-\d+$", answer, re.M))
-    prose = [line for line in answer.splitlines() if re.search(r"\[\d+\]$", line)]
+    prose = [line for line in answer.splitlines() if not line.startswith("  ") and re.search(r"\[\d+\]$", line)]
     cited = {refs.get(n) for line in prose for n in re.findall(r"\[(\d+)\]", line)}
     services = len(cited & {"bakery", "courier", "receipts"})
     events = sum(any(name in line for line in prose) for name in ("bread.ready", "delivery.done"))

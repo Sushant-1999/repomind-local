@@ -1,6 +1,7 @@
 import http.client
 from io import BytesIO
 import json
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -10,6 +11,7 @@ from safety import OperationError
 
 class ModelTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, REPOMIND_CHAT_MODEL=lm.CHAT))
         self.factory = self.enterContext(patch.object(http.client, "HTTPConnection"))
         self.conn = self.factory.return_value
 
@@ -30,6 +32,27 @@ class ModelTest(unittest.TestCase):
         self.factory.assert_called_once_with("127.0.0.1", 11434, timeout=5)
         self.assertEqual(self.conn.request.call_args.args[:2], ("GET", "/api/tags"))
         self.conn.close.assert_called_once()
+
+    def test_model_selection_checks_local_inventory_and_response_tag(self):
+        with patch.dict(os.environ, REPOMIND_CHAT_MODEL="gemma4:26b"):
+            models = [{"name": lm.EMBED, "digest": "v1"}, {"name": "gemma4:26b", "digest": "v2"}]
+            for invalid in (models[:1], models[:1] + [dict(models[1], remote_host="remote")]):
+                with patch.object(lm, "api", return_value={"models": invalid}), self.assertRaises(OperationError):
+                    lm.check(chat=True)
+            with patch.object(lm, "api", return_value={"models": models}):
+                self.assertEqual(lm.check(chat=True), "v1")
+            response = {"model": "gemma4:26b", "done": True, "message": {"content": "ok"}}
+            with patch.object(lm, "api", return_value=response) as api:
+                self.assertEqual(lm.chat([]), "ok")
+                self.assertEqual(api.call_args.args[1]["model"], "gemma4:26b")
+                with self.assertRaisesRegex(OperationError, "mismatch"):
+                    lm.chat([], model=lm.CHAT)
+        with patch.dict(os.environ, REPOMIND_CHAT_MODEL="unknown:cloud"):
+            with self.assertRaises(OperationError):
+                lm.check(chat=True)
+            with self.assertRaises(OperationError):
+                lm.chat([])
+        self.factory.assert_not_called()
 
     def test_redirect_errors_and_redaction(self):
         for status in (301, 307, 400, 404, 500, 503):

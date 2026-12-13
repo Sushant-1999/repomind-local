@@ -35,7 +35,8 @@ for service in bakery courier; do
   git -C "$work/$service" -c core.hooksPath=/dev/null add -- '*.go'
   ./rmind add-repo "$service" "$work/$service"
 done
-if [[ "${1:-}" == --architecture ]]; then
+if [[ "${1:-}" == --architecture || "${1:-}" == --compare ]]; then
+  if [[ "$1" == --compare ]]; then set -- --compare; else set --; fi
   for service in receipts archive; do
     git init -q --template= "$work/$service"
   done
@@ -60,7 +61,7 @@ EOF
     ./rmind add-repo "$service" "$work/$service"
   done
   ./rmind sync
-  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 --stats >"$work/answer" || {
+  ./rmind ask 'Investigate how bakery, courier and receipts interact. Explain their responsibilities, contracts and dependencies. Trace one order. Separate evidence from assumptions.' --style architecture --top 12 --hops 2 --stats "$@" >"$work/answer" || {
     cat "$work/answer"
     exit 1
   }

@@ -28,6 +28,7 @@
 !/benchmark.py
 !/office-setup.sh
 !/answers.py
+!/flow.py
 !/chat_server.py
 !/web/
 !/web/index.html

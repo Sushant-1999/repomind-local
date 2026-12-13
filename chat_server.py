@@ -5,9 +5,11 @@ from pathlib import Path
 import secrets
 import sqlite3
 import threading
+import time
 import webbrowser
 
 import answers
+import localmodel
 from safety import InputError, OperationError, read_registry, state_path
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -58,16 +60,47 @@ class LocalChat(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
+    streaming = False
 
     def log_message(self, *args):
         pass
 
+    def event(self, payload):
+        with self.write_lock:
+            self.wfile.write(json.dumps(payload).encode() + b"\n")
+            self.wfile.flush()
+
+    def heartbeat(self):
+        start = time.monotonic()
+        while not self.finished.wait(4):
+            try:
+                self.event({"elapsed": round(time.monotonic() - start)})
+            except OSError:
+                return
+
+    def preview(self, data):
+        if self.streaming:
+            return self.event({"partial": data})
+        # HTTP/1.0 closes the connection to delimit the newline-separated objects.
+        self.respond(200, None, "application/x-ndjson")
+        self.write_lock = threading.Lock()
+        self.finished = threading.Event()
+        self.streaming = True
+        self.event({"preview": data})
+        threading.Thread(target=self.heartbeat, daemon=True).start()
+
     def respond(self, status, data, mime="application/json"):
+        if self.streaming:
+            return self.event(data)
         if isinstance(data, dict):
             data = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        if data is not None:
+            self.send_header("Content-Length", str(len(data)))
+        else:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -75,7 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                          "style-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
                          "base-uri 'none'; form-action 'none'")
         self.end_headers()
-        self.wfile.write(data)
+        if data is not None:
+            self.wfile.write(data)
 
     def do_GET(self):
         if self.headers.get("Host") != self.server.host or self.path not in ASSETS:
@@ -100,13 +134,19 @@ class Handler(BaseHTTPRequestHandler):
             if state_path() != s.state or read_registry(s.state) != s.repos:
                 raise InputError("Registry changed. Sync and restart chat.")
             if self.path == "/session":
-                return self.respond(200, {"repos": sorted(s.repos), "lexical": s.lexical})
+                return self.respond(200, {"repos": sorted(s.repos), "lexical": s.lexical,
+                                          "model": None if s.lexical else localmodel.chat_model()})
             request = validate(data, s.repos)
             if not s.gate.acquire(blocking=False):
                 return self.respond(409, {"error": "A local request is still running. Try again shortly."})
             try:
-                result = s.query(s.state, s.repos, s.lexical, request)
+                if self.headers.get("Accept") == "application/x-ndjson" and not s.lexical:
+                    result = s.query(s.state, s.repos, s.lexical, request, preview=self.preview)
+                else:
+                    result = s.query(s.state, s.repos, s.lexical, request)
             finally:
+                if self.streaming:
+                    self.finished.set()
                 s.gate.release()
         except (InputError, OperationError) as exc:
             return self.respond(400, {"error": str(exc)})
@@ -114,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(400, {"error": "Invalid request or index data"})
         except (OSError, sqlite3.Error):
             return self.respond(500, {"error": "Check state permissions and run verify and sync."})
+        if self.streaming:
+            return self.event({"answer": {k: v for k, v in result.items() if k not in ("hits", "diagram")}})
         self.respond(200, result)
 
 

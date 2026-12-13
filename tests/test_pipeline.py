@@ -323,3 +323,115 @@ class PipelineTest(unittest.TestCase):
             result = rm.query_chat(self.state, self.repos, False, request | dict(question="Explain events"))
             embed.assert_called_once()
             self.assertEqual(result["stats"]["search"], "hybrid")
+
+    def test_single_service_teaching_diagram_scope_reset_and_early_preview(self):
+        self.track("orders", "README.md", "Process incoming orders")
+        self.track("orders", "routes.go", 'package api\nfunc RegisterRoutes(){ r.HandleFunc("/buy", Buy) }')
+        self.track("orders", "buy.go", 'package api\nfunc Buy(){\n if disabled { return }\n CreateOrder()\n}')
+        self.track("mail", "buy.go", 'package mail\nfunc Buy(){ WrongService() }')
+        vector = struct.pack("<ff", 0, 1)
+        events = []
+
+        def preview(result):
+            if result["blocks"]:
+                self.assertEqual(result["blocks"][0]["text"], "orders handles purchases.")
+                events.append("partial")
+                return
+            self.assertFalse(result["blocks"])
+            self.assertIn("diagram", result)
+            self.assertNotIn("WrongService", str(result))
+            events.append("map")
+
+        def generate(messages, **kwargs):
+            self.assertNotIn("WrongService", str(messages))
+            self.assertNotIn("previous-topic", str(messages))
+            events.append("chat")
+            return '{"Architecture":[{"sources":[1],"text":"orders handles purchases."}]}'
+
+        with closing(rm.open_db(self.state, False)) as db, patch.object(rm.llm, "check", return_value="v1"), \
+                patch.object(rm.llm, "embed", side_effect=lambda batch, **kwargs: [vector]*len(batch)) as embed, \
+                patch.object(rm.llm, "chat", side_effect=generate):
+            rm.sync(db, self.repos, self.state, False)
+            embed.reset_mock()
+            question = "Please tell me end to end flow orders service theory with high level low diagram"
+            old = dict(question="Explain fulfillment and mail previous-topic", summary="WrongService")
+            request = dict(repo=None, style="learn", question=question, history=[old])
+            result = rm.query_chat(self.state, self.repos, False, request, preview=preview)
+            self.assertEqual(events, ["map", "chat", "partial", "chat"])
+            self.assertEqual(result["scope"], ["orders"])
+            self.assertEqual({hit[0] for hit in result["hits"]}, {"orders"})
+            self.assertEqual(embed.call_args.args[0], [question])
+            self.assertIn("Buy", [name for row in result["hits"] for name in row[4].split("(")[0].split()])
+            self.assertTrue(result["diagram"]["system"])
+            if rm.engine_available():
+                links = result["diagram"]["path"]
+                self.assertEqual([link["right"] for link in links], ["Buy", "CreateOrder"])
+                self.assertEqual(links[0]["label"], "argument")
+                self.assertTrue(all(link["possible"] for link in links))
+                self.assertTrue(any(e["line"] == 3 and e["label"] == "condition" for e in result["diagram"]["code"]))
+            self.first.write_text("package api")
+            with self.assertRaisesRegex(rm.OperationError, "Evidence changed"):
+                rm.query_chat(self.state, self.repos, False, request, preview=preview)
+            self.assertEqual(events.count("map"), 1)
+
+    def test_lexical_diagram_supports_matching_peers_without_chat(self):
+        self.sync()
+        with patch.object(rm.llm, "api", side_effect=AssertionError("no inference")):
+            result = rm.query_chat(self.state, self.repos, True, dict(
+                repo=None, style="auto", question="Draw orders and fulfillment diagram", history=[]))
+        self.assertNotIn("mail", [h[0] for h in result["hits"]])
+        match = next(e for e in result["diagram"]["system"] if e["label"] == "order.ready")
+        self.assertEqual((match["left"], match["right"]), ("orders", "fulfillment"))
+        self.assertTrue(match["possible"])
+        self.assertEqual(len(match["sources"]), 2)
+        for i in match["sources"]:
+            self.assertIn("order.ready", result["hits"][i-1][-1])
+        sender = match["sources"][0]
+        guide = rm.flow.reading_guide(result["diagram"], result["hits"],
+                                      [{"section": "Execution flow", "sources": [sender]}])
+        self.assertTrue(any("callback" in note["text"] for note in guide))
+        self.assertTrue(all(sender not in note["sources"] for note in guide))
+
+    def test_diagram_ignores_test_files_and_hidden_source(self):
+        hits = [("orders", "entry.go", 3, 3, 'run()'), ("orders", "test_a.py", 1, 1, 'publish("hidden")')]
+        parts = [dict(Start=2, End=5, Name="Hidden", Facts=[
+            dict(Line=3, Kind="invoke", Term="run"), dict(Line=4, Kind="produces", Term="hidden")])]
+        diagram = rm.flow.build(hits, {("orders", "entry.go"): parts})
+        self.assertNotIn("hidden", str(diagram).lower())
+        self.assertEqual(diagram["code"][0]["left"], "entry.go")
+        self.assertEqual(diagram["code"][0]["line"], 3)
+
+    def test_follow_registration_argument_missing_from_ranked_candidates(self):
+        self.track("orders", "routes.go", 'package api\nfunc Routes(){ r.HandleFunc("/buy", h.ProcessOrder) }')
+        self.track("orders", "process.go", 'package api\nfunc ProcessOrder(){ ValidateOrder() }')
+        self.track("orders", "validate.go", 'package api\nfunc ValidateOrder(){}')
+        self.track("mail", "process.go", 'package mail\nfunc ProcessOrder(){ WrongService() }')
+        self.sync()
+        seed = self.db.execute("SELECT repo,path,a,b,body FROM chunks WHERE symbol='Routes'").fetchone()
+        stats = {}
+        rows = list(evidence.investigate_rows(self.db, iter([seed]), ["orders"], stats, architecture=True))
+        self.assertEqual([row[1] for row in rows], ["routes.go", "process.go", "validate.go"])
+        self.assertEqual(stats["followed"], 2)
+        self.track("orders", "another.go", "package api\nfunc ProcessOrder(){}")
+        self.sync()
+        self.assertEqual(list(evidence.follow_handlers(self.db, [seed], {seed[:3]}, {})), [])
+
+    def test_compare_queries_once_checks_each_tag_and_reuses_evidence(self):
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+
+        vector = struct.pack("<ff", 0, 1)
+        args = SimpleNamespace(cmd="ask", style="learn", question="Explain CreateOrder", repo="orders",
+                               top=10, hops=1, quality="quick", compare=True, lexical=False, stats=False)
+        with closing(rm.open_db(self.state, False)) as db, patch.object(rm.llm, "check", return_value="v1"), \
+                patch.object(rm.llm, "embed", side_effect=lambda batch, **kwargs: [vector]*len(batch)), \
+                patch.object(rm.llm, "chat", return_value="CreateOrder publishes order.ready [1]") as chat, \
+                patch.object(rm, "retrieve", wraps=rm.retrieve) as search, redirect_stderr(StringIO()) as errors:
+            rm.sync(db, self.repos, self.state, False)
+            rm.run_search(db, args, self.repos)
+            search.assert_called_once()
+            first, second = chat.call_args_list
+            self.assertEqual((first.kwargs["model"], second.kwargs["model"]), rm.llm.CHAT_MODELS)
+            self.assertEqual(first.args, second.args)
+            for tag in rm.llm.CHAT_MODELS:
+                self.assertIn(tag, errors.getvalue())

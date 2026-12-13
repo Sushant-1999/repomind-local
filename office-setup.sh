@@ -7,12 +7,13 @@ export OLLAMA_HOST=127.0.0.1:11434
 
 usage() {
   cat <<'EOF'
-Usage: ./office-setup.sh [--serve|--check|--models|--architecture|--offline|--help]
+Usage: ./office-setup.sh [--serve|--check|--models|--architecture|--compare|--offline|--help]
   no arguments   Build, test, run offline demo, then run the local model demo
   --serve        Start the installed local-only Ollama in this terminal
   --check        Check local model tags, embeddings and chat only
   --models       Repeat just the synthetic model demo, including doctor
   --architecture Test a three-service explanation with the local model
+  --compare      Compare installed 12B and 26B models on one synthetic retrieval
   --offline      Build, test and run the offline demo without Ollama
 No installs, downloads, registry changes or work repository indexing.
 EOF
@@ -30,6 +31,7 @@ case "${1-}" in
   --check) exec ./rmind doctor ;;
   --models) exec ./demo.sh --models ;;
   --architecture) exec ./demo.sh --architecture ;;
+  --compare) exec ./demo.sh --compare ;;
   --offline|'') ;;
   *) usage >&2; exit 2 ;;
 esac

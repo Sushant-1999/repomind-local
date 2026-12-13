@@ -152,11 +152,11 @@ def overview(db, repo, *, cross_repo=True):
                 yield f"  Candidate {kind} {term} at {location(db, src)} ↔ {peer} at {location(db, dst)}"
 
 
-def compact(rows, top, budget=14000):
+def compact(rows, top, budget=14000, per_file=2):
     hits = []
     counts = Counter()
     for repo, path, a, b, body in rows:
-        if counts[repo, path] >= 2:
+        if counts[repo, path] >= per_file:
             continue
         # Trim overlap from lower-ranked chunks while preserving physical lines.
         lines = body.split("\n")
@@ -213,18 +213,25 @@ def seed_overview(db, ranks, targets):
     """Give broad questions entry points even if the word 'architecture' is absent."""
     clause, params = repo_filter(targets)
     for alias in targets:
-        for (i,) in db.execute("""SELECT id FROM chunks WHERE repo=? AND
+        categories = set()
+        for i, path, symbol in db.execute("""SELECT id,path,symbol FROM chunks WHERE repo=? AND
                 (path IN ('README.md','docs/ARCHITECTURE.md','main.py','index.ts','index.js','main.rs')
-                 OR symbol='main') ORDER BY a,path LIMIT 6""", (alias,)):
-            ranks[i] = max(ranks[i], 0.029)
+                 OR symbol IN ('main','RegisterRoutes','SetupRouter','NewServer','RegisterHandlers'))
+                 ORDER BY a,path LIMIT 32""", (alias,)):
+            category = "docs" if path.endswith(".md") else "setup" if symbol and symbol != "main" else "entry"
+            if category not in categories and not is_test(path):
+                categories.add(category)
+                ranks[i] = max(ranks[i], 0.045 if len(targets) == 1 else 0.029)
         # Sample a few distinct boundary roles in path order. Expansion can then
         # reach their counterparts when scope permits.
         seen = set()
-        for i, kind, term in db.execute("""SELECT c.id,e.kind,e.term FROM chunks c JOIN edges e USING(id)
+        for i, kind, term, path in db.execute("""SELECT c.id,e.kind,e.term,c.path FROM chunks c JOIN edges e USING(id)
                 WHERE c.repo=? AND e.kind IN ('serves','consumes','produces','requests','writes','reads')
                 ORDER BY c.path,c.a,e.kind,e.term LIMIT 128""", (alias,)):
+            if is_test(path):
+                continue
             if kind not in seen:
-                ranks[i] = max(ranks[i], 0.022)
+                ranks[i] = max(ranks[i], 0.040 if len(targets) == 1 else 0.022)
                 seen.add(kind)
             if len(targets) > 1 and kind in ("produces", "requests", "writes"):
                 peers = db.execute(f"""SELECT e.id FROM edges e JOIN chunks c USING(id)
@@ -295,11 +302,51 @@ def diverse_rows(db, ranks, question, targets=()):
         yield db.execute("SELECT repo,path,a,b,body FROM chunks WHERE id=?", (i,)).fetchone()
 
 
-def investigate_rows(db, rows, targets, stats):
+REGISTRATION = re.compile(r"""(?i)\b(?:handle(?:func)?|route|get|post|put|patch|delete|subscribe|listen|consume|on)"""
+                          r"""\s*\(\s*["'`][^"'`\n]{1,160}["'`]\s*,\s*(?:\w+\.)*(\w+)""")
+
+
+def follow_handlers(db, seeds, seen, stats):
+    """Follow registration arguments and named calls without guessing between implementations."""
+    frontier = list(seeds)
+    inspected = set()
+    for _ in range(3):
+        next_rows = []
+        for repo, path, _, _, body in frontier:
+            if is_test(path) or not path.endswith(".go"):
+                continue
+            names = REGISTRATION.findall(body)
+            names.extend(re.findall(r"\b([a-zA-Z_]\w{2,})\s*\(", body))
+            for name in list(dict.fromkeys(names))[:10]:
+                if (repo, name) in inspected or name in ("func", "len", "make", "append", "new"):
+                    continue
+                inspected.add((repo, name))
+                found = db.execute("""SELECT repo,path,a,b,body FROM chunks WHERE symbol=? AND repo=?
+                                      ORDER BY path,a LIMIT 8""", (name, repo)).fetchall()
+                declaration = r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?" + re.escape(name) + r"\s*[\[(]"
+                matches = [row for row in found if row[1].endswith(".go") and not is_test(row[1])
+                           and re.search(declaration, row[4])]
+                if len(found) == 8 or len(matches) != 1 or matches[0][:3] in seen:
+                    continue
+                seen.add(matches[0][:3])
+                next_rows.append(matches[0])
+                stats["followed"] = stats.get("followed", 0) + 1
+                yield matches[0]
+                if stats["followed"] >= 5:
+                    return
+                break
+        frontier = next_rows
+
+
+def investigate_rows(db, rows, targets, stats, *, architecture=False):
     """Follow a few implementation references without another embedding or vector scan."""
-    seeds = list(islice(rows, max(3, len(targets))))
+    seeds = list(islice(rows, max(4 if architecture else 3, len(targets))))
     yield from seeds
     seen = {(r, p, a) for r, p, a, _, _ in seeds}
+    if architecture:
+        for row in follow_handlers(db, seeds, seen, stats):
+            yield row
+            seeds.append(row)
     looked_up = set()
     # Names in signatures and message constructors often lead to payload types
     # that have no call edge. Only follow unambiguous local definitions.

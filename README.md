@@ -37,6 +37,7 @@ This builds and tests RepoMind, runs the offline demo, then uses disposable synt
 | `./office-setup.sh --check` | Check FTS5, local tags, embedding dimensions and a direct arithmetic chat request |
 | `./office-setup.sh --models` | Repeat only the model demo including the checks |
 | `./office-setup.sh --architecture` | Test a three-service question with Gemma and an unrelated fourth repository |
+| `./office-setup.sh --compare` | Ask both installed chat models about the same three services and compare prose coverage |
 | `./office-setup.sh --offline` | Build, test and run only the offline demo |
 | `./office-setup.sh --help` | Show all options |
 
@@ -55,9 +56,9 @@ Use the same private `REPOMIND_HOME` you used for registration and sync. For an 
 
 If status reports that sync is required or your sources have changed, run `./rmind sync` first. The chat update works with the existing index format. See [Register repositories](#register-repositories) for initial setup.
 
-Chat opens a local browser tab. To open it beside your editor, run `./rmind chat --no-open` and paste the full private URL into a trusted local browser pane. Keep the terminal open. Press Ctrl+C there to stop the server. The URL grants access to your indexed code while the server runs. Keep it private and disable browser sync and untrusted extensions.
+Chat opens a local browser tab. To open it beside your editor, run `./rmind chat --no-open` and paste the full private URL into a trusted local browser pane. The tab removes the token from the address bar. After a reload, reopen the full link from the terminal. Keep the terminal open. Press Ctrl+C there to stop the server. The URL grants access to your indexed code while the server runs. Keep it private and disable browser sync and untrusted extensions.
 
-Select a repository in the upper right for a focused walkthrough. Choose **All repositories** and name a route, event or symbol for cross-service questions. With **All repositories** selected, name two to six registered aliases in one question to limit AI retrieval to those repositories. The answer shows the detected scope. Short follow-ups can inherit that selection from the last three questions. Start a new chat to search broadly again. Changing scope starts a new conversation. Enter sends a question, Shift+Enter adds a line, and Cmd/Ctrl+K starts a fresh chat. Click a numbered citation to open the corresponding source lines. The tab retains up to 20 chats with 30 turns each until reload or close. Follow-ups use up to three recent turns.
+Select a repository in the upper right for a focused walkthrough. Choose **All repositories** and name a route, event or symbol for cross-service questions. With **All repositories** selected, name one to six registered aliases in a flow or architecture question to limit retrieval. For a single generic alias in other questions, say “the bakery service” or use the picker. Naming a different service drops earlier unrelated discussion. The answer shows the detected scope. Short follow-ups can inherit that selection from the last three questions. Start a new chat to search broadly again. Changing scope starts a new conversation. Enter sends a question, Shift+Enter adds a line, and Cmd/Ctrl+K starts a fresh chat. Click a numbered citation to open the corresponding source lines. The tab retains up to 20 chats with 30 turns each until reload or close. Follow-ups use up to three recent turns.
 
 | Style | Example question |
 | --- | --- |
@@ -68,6 +69,30 @@ Select a repository in the upper right for a focused walkthrough. Choose **All r
 | Debug | If delivery fails here, where could the error go? Which checks could distinguish the causes? |
 
 Replace demo identifiers with terms in your own repositories. You can switch styles for follow-ups. For example, after a high-level overview, ask “What happens to that input on the error path?” For a different topic start a new chat. To see only matching code without inference, use `./rmind --lexical chat` after a lexical sync. The terminal also accepts `./rmind ask 'Explain DispatchBread' --style learn` with styles `auto`, `learn`, `architecture`, `deep` and `debug`.
+
+### Diagrams and walkthroughs
+
+Ask “Explain the end-to-end flow of the bakery service. Show high-level and implementation diagrams. Trace one order through the code, including an error.” Use your registered alias. **Teach me** and **Architecture** both support diagrams. Select **Detailed** for the full walkthrough.
+
+* **High level** shows service boundaries, matching contracts and, when available, one candidate path inside a service. Dashed arrows mark inferred links. Passing a callback and calling it are different steps. Independent matches do not establish a single working pipeline.
+* **Implementation** groups calls, conditions and returns by excerpt. Go receives the most detail. Text patterns and file membership provide limited information for other languages. Click a numbered reference to open the source. Where a line is known its number is highlighted.
+* The browser shows verified excerpts and diagrams before local generation finishes. If a second pass is needed, you can read the checked paragraphs while it runs. The source guide can explain what to check when the model misses a boundary. Verify important claims against the files. The map samples the selected ranges and can miss indirect calls and runtime configuration.
+
+After a lexical sync, `./rmind --lexical chat` can draw the same kinds of source maps with no model calls. Search results may differ between the two indexes. The regular `ask` command prints text diagrams before the generated answer.
+
+### Compare 12B and 26B locally
+
+Gemma 4 12B remains the default. To evaluate [Gemma 4 26B](https://ollama.com/library/gemma4:26b), first have the exact model approved and available on the local server. RepoMind never downloads models. Both sizes use the same embedding index. The larger model can put more pressure on memory. Check Activity Monitor during the trial and close other memory-intensive applications if needed.
+
+~~~sh
+./office-setup.sh --compare
+./rmind ask 'Explain how bakery and courier interact. Show diagrams and trace an order.' --compare --style architecture
+REPOMIND_CHAT_MODEL=gemma4:26b ./rmind chat
+~~~
+
+The first command creates disposable repositories. Replace the aliases in the second command with two approved repositories in your own index. The comparison checks for both models, searches once and gives both the same excerpts sequentially. Each answer may need its own repair. Diagnostics include model name, time, omissions and missing sections. The synthetic report counts only the model prose. To use the default again, stop chat and start `REPOMIND_CHAT_MODEL=gemma4:12b ./rmind chat`.
+
+Judge each model on a service overview, a cross-service trace and a failure case you already understand. Verify the purpose, entry point, data changes, failure handling, and gaps against the cited code. Reject an answer that invents handoffs or guarantees. Prefer the model that gets more of these checks right within your time and memory budget.
 
 ### Depth and timing
 
@@ -82,7 +107,7 @@ Open the timing row below a response to see search time, answer time, passes, va
 ./rmind ask 'Where is DispatchBread called?' --quality quick --stats
 ~~~
 
-The model needs relevant indexed examples to explain a concept. If the first response fails all paragraph checks, RepoMind tries once more with one field per excerpt. This can take longer. If both attempts fail, chat shows the failure category and a static source guide with clickable references. The guide can identify matching event strings but cannot prove message delivery. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
+The model needs relevant indexed examples to explain a concept. If the first response fails all paragraph checks, RepoMind tries once more. Detailed walkthroughs request sections tied to specific sources. Other answers can retry with one field per excerpt. This can take longer. If both attempts fail, chat shows the failure category and a static source guide with clickable references. The guide can identify matching event strings but cannot prove message delivery. If the answer is partial or the local model cannot produce a supported paragraph, inspect the excerpts and try a specific repository and symbol. A citation identifies evidence to check. It cannot establish the interpretation or live behavior.
 
 ## Explore an index
 

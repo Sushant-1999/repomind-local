@@ -270,7 +270,7 @@ class FoundationTest(unittest.TestCase):
         self.register()
         def response(route, payload=None):
             if route == "tags":
-                return {"models": [{"name": name, "digest": "v1"} for name in (rm.llm.EMBED, rm.llm.CHAT)]}
+                return {"models": [{"name": name, "digest": "v1"} for name in (rm.llm.EMBED, *rm.llm.CHAT_MODELS)]}
             if route == "embed":
                 return {"embeddings": [[1, 0] for _ in payload["input"]]}
             return {"done": True, "message": {"content": "Defines `bake` [1]"}}
@@ -288,7 +288,7 @@ class FoundationTest(unittest.TestCase):
     def test_model_doctor_stops_at_chat_and_does_not_read_registry(self):
         def response(route, payload=None):
             if route == "tags":
-                return {"models": [{"name": name, "digest": "test"} for name in (rm.llm.EMBED, rm.llm.CHAT)]}
+                return {"models": [{"name": name, "digest": "test"} for name in (rm.llm.EMBED, *rm.llm.CHAT_MODELS)]}
             if route == "embed":
                 return {"embeddings": [[1.0] * 768]}
             return {"done": True, "message": {"thinking": "private-marker", "content": ""}}

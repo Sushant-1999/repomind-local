@@ -2,7 +2,7 @@
 """Read tracked files locally. Store all state outside the tool checkout."""
 import argparse
 from collections import Counter
-from contextlib import contextmanager, closing
+from contextlib import contextmanager, closing, nullcontext
 from hashlib import sha256
 import heapq
 import http.client
@@ -21,6 +21,7 @@ import time
 
 import answers
 import evidence
+import flow
 import localmodel as llm
 from safety import (
     ENGINE, InputError, OperationError, check_alias, database_path, engine_available,
@@ -70,11 +71,11 @@ def source(root, rel, previous=None):
 
 
 @contextmanager
-def analyzer():
+def analyzer(*, diagram=False):
     if not engine_available():
         yield None
         return
-    with subprocess.Popen([str(ENGINE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([str(ENGINE)] + (["diagram"] if diagram else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
         def parse(src):
             proc.stdin.write(json.dumps(src).encode() + b"\n")
@@ -329,7 +330,7 @@ def nearest(rows, query):
 
 
 def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, release=False,
-             registry=None, overview=(), quality=None, stats=None):
+             registry=None, overview=(), quality=None, stats=None, architecture=False):
     if not question.strip() or len(question.encode()) > 1600:
         raise InputError("Use a question between 1 and 1600 bytes")
     db.execute("BEGIN")
@@ -338,7 +339,7 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
             raise InputError("Registry changed. Run sync before searching")
         if repo and overview:
             overview = (repo,)
-        selected = repo or (overview if len(overview) > 1 else None)
+        selected = repo or overview or None
         scope, params = evidence.repo_filter(selected)
         words = dict.fromkeys(x for x in re.findall(r"[\w]{2,}",question.lower()) if x not in STOP)
         ranks = Counter()
@@ -370,7 +371,8 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
             cursor = db.execute("SELECT id,vec FROM chunks WHERE 1"+scope, params)
             for n,i in enumerate(nearest(cursor, q)):
                 ranks[i] += 1/(60+n)
-        evidence.seed_overview(db, ranks, overview)
+        if architecture or len(overview) > 1:
+            evidence.seed_overview(db, ranks, overview)
         evidence.prioritize(db, ranks, question, before_expansion=True)
         evidence.expand(db, ranks, selected, hops, trail)
         evidence.prioritize(db, ranks, question, before_expansion=False)
@@ -378,8 +380,9 @@ def retrieve(db, question, lexical, repo=None, top=10, hops=1, *, trail=None, re
             trail[:] = list(evidence.explain(db, trail))
         rows = evidence.diverse_rows(db, ranks, question, overview)
         if quality == "detailed" and hops:
-            rows = evidence.investigate_rows(db, rows, overview, stats)
-        return evidence.compact(rows, top, budget=17000 if quality == "detailed" else 14000)
+            rows = evidence.investigate_rows(db, rows, overview, stats, architecture=architecture)
+        return evidence.compact(rows, top, budget=17000 if quality == "detailed" else 14000,
+                                per_file=4 if architecture else 2)
     finally:
         db.rollback()
 
@@ -399,25 +402,37 @@ def grounded(answer, count, hits=None):
     return answer
 
 
-def check_sources(hits, repos):
+def check_sources(hits, repos, *, diagram=False):
+    files, parsed = {}, {}
     for repo, path, a, b, text in hits:
-        root = local_path(repos[repo], absolute=True)
-        item = source(root, path)
-        if not item or "\n".join(item[1].split("\n")[a-1:b]) != text:
-            raise OperationError("Evidence changed or unavailable. Run sync before asking")
+        files.setdefault((repo, path), []).append((a, b, text))
+    with (analyzer(diagram=True) if diagram else nullcontext()) as parse:
+        for (repo, path), ranges in files.items():
+            root = local_path(repos[repo], absolute=True)
+            item = source(root, path)
+            lines = item[1].split("\n") if item else []
+            if not item or any("\n".join(lines[a-1:b]) != text for a, b, text in ranges):
+                raise OperationError("Evidence changed or unavailable. Run sync before asking")
+            if parse and path.endswith(".go"):
+                parts = parse(item[1]) or []
+                parsed[repo, path] = [part for part in parts
+                                      if any(a <= part["End"] and b >= part["Start"] for a, b, _ in ranges)]
+    if diagram:
+        return flow.build(hits, parsed)
 
 
 def run_search(db, args, repos):
     times = []
     trail = [] if args.cmd == "investigate" else None
     overview = answers.overview_targets(args.question, args.style, args.repo, repos) if args.cmd == "ask" else ()
+    architecture = args.cmd == "ask" and answers.wants_map(args.question, args.style, overview)
     quality = getattr(args, "quality", None)
     stats = {}
     for _ in range(getattr(args, "repeat", 1)):
         start = time.monotonic()
         hits = retrieve(db, args.question, args.lexical, args.repo, args.top, args.hops,
                         trail=trail, release=args.cmd == "ask", registry=registry_digest(repos), overview=overview,
-                        quality=quality, stats=stats)
+                        quality=quality, stats=stats, architecture=architecture)
         times.append(1000 * (time.monotonic() - start))
         if not hits:
             raise InputError("No hits. Check status, sync or broaden your question.")
@@ -426,16 +441,37 @@ def run_search(db, args, repos):
               f"({len(times)} retrievals, min {min(times):.3f} ms, max {max(times):.3f} ms)")
         print(clean(format_hits(hits, False)))
     elif args.cmd == "ask":
-        check_sources(hits, repos)
+        diagram = check_sources(hits, repos, diagram=architecture)
         print(clean(format_hits(hits, False)), flush=True)
-        start = time.monotonic()
-        blocks, skipped = answers.explain(args.question, hits, format_hits(hits), args.style,
-                                          detailed=quality == "detailed", targets=overview, stats=stats)
-        print(answers.render(blocks, skipped))
-        if args.stats:
-            stats.update(search_ms=round(times[0]), answer_ms=round((time.monotonic()-start)*1000),
-                         paragraphs=len(blocks), omitted=skipped)
-            print(json.dumps(stats, sort_keys=True), file=sys.stderr)
+        if diagram:
+            print(clean("\n".join(flow.render(diagram))), flush=True)
+        models = llm.CHAT_MODELS if args.compare else (llm.chat_model(),)
+        if args.compare:
+            for tag in models:
+                llm.check(chat=True, model=tag)
+        failures = 0
+        for tag in models:
+            if args.compare:
+                print(f"=== {tag} ===", flush=True)
+                check_sources(hits, repos)
+            start = time.monotonic()
+            profile = dict(stats)
+            try:
+                blocks, skipped = answers.explain(args.question, hits, format_hits(hits), args.style,
+                    detailed=quality == "detailed", targets=overview, stats=profile, diagram=diagram, model=tag)
+            except OperationError as exc:
+                if not args.compare:
+                    raise
+                print(str(exc), file=sys.stderr)
+                failures += 1
+                continue
+            print(answers.render(blocks, skipped), flush=True)
+            if args.stats or args.compare:
+                profile.update(search_ms=round(times[0]), answer_ms=round((time.monotonic()-start)*1000),
+                               paragraphs=len(blocks), omitted=skipped)
+                print(json.dumps(profile, sort_keys=True), file=sys.stderr)
+        if failures:
+            raise OperationError("Incomplete model comparison. Check the diagnostics above.")
     else:
         if trail is not None:
             print("Candidate links from indexed evidence" if trail else "No linked evidence found")
@@ -444,38 +480,48 @@ def run_search(db, args, repos):
         print(clean(format_hits(hits)))
 
 
-def query_chat(state, repos, lexical, request):
+def query_chat(state, repos, lexical, request, *, preview=None):
     start = time.monotonic()
     stats = {}
     quality = None if lexical else request.get("quality", "detailed")
     question, history = request["question"], request["history"]
     style, repo = request["style"], request["repo"]
+    history = answers.related_history(question, history, repos)
     query = answers.contextual_query(question, history)
     mode = answers.style_for(question, style)
-    overview = answers.overview_targets(question, mode, repo, repos, history) if not lexical else ()
+    overview = answers.overview_targets(question, mode, repo, repos, history)
+    architecture = answers.wants_map(question, mode, overview)
     with closing(open_db(state, lexical)) as db:
-        hits = retrieve(db, query, lexical, repo, top=12, hops=3 if mode in ("architecture", "deep") else 2,
+        hits = retrieve(db, query, lexical, repo, top=12, hops=3 if architecture or mode == "deep" else 2,
                         release=not lexical, registry=registry_digest(repos), overview=overview,
-                        quality=quality, stats=stats)
+                        quality=quality, stats=stats, architecture=architecture)
     if not hits:
         raise InputError("No matching code. Try a specific function, file or topic.")
-    check_sources(hits, repos)
+    diagram = check_sources(hits, repos, diagram=architecture)
     stats["search_ms"] = round((time.monotonic() - start) * 1000)
     result = {"hits": hits, "blocks": [], "skipped": 0, "stats": stats}
-    if len(overview) > 1:
+    if overview:
         result["scope"] = overview
+    if diagram:
+        result["diagram"] = diagram
     if not lexical:
+        if preview:
+            preview(result)
         start = time.monotonic()
         try:
             result["blocks"], result["skipped"] = answers.explain(
                 question, hits, format_hits(hits), style, history, detailed=quality == "detailed",
-                targets=overview, stats=stats)
+                targets=overview, stats=stats, diagram=diagram, progress=preview)
         except answers.RejectedAnswer as exc:
             result["warning"] = str(exc)
             result["outline"] = evidence.outline(hits)
         except OperationError as exc:
             # The evidence remains useful if chat or validation failed.
             result["warning"] = str(exc)
+        if diagram and quality == "detailed" and not result.get("outline"):
+            notes = flow.reading_guide(diagram, hits, result["blocks"])
+            if notes:
+                result["outline"] = notes
         stats["answer_ms"] = round((time.monotonic() - start) * 1000)
     return result
 
@@ -522,6 +568,7 @@ def main():
             search.add_argument("--style", choices=answers.STYLES, default="auto")
             search.add_argument("--quality", choices=("detailed", "quick"), default="detailed")
             search.add_argument("--stats", action="store_true", help="print timing and source checks on stderr")
+            search.add_argument("--compare", action="store_true", help="compare local 12B and 26B on identical excerpts")
         if cmd == "bench":
             search.add_argument("--repeat", type=int, choices=range(1, 21), default=1, metavar="N")
     a = p.parse_args()
@@ -535,7 +582,7 @@ def main():
         if not a.lexical:
             llm.check(chat=True)
             print("Embedding dimensions:",len(llm.embed(["test"], release=True)[0])//4)
-            print(f"Checking local chat with {llm.CHAT}...", flush=True)
+            print(f"Checking local chat with {llm.chat_model()}...", flush=True)
             llm.check_chat()
             print("Local chat OK. 2 + 3 = 5")
         return

@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1);
+// Keep the launch token out of the address bar once this tab has read it.
+if (token) history.replaceState(null, '', location.pathname);
 const threads = [];
 let active, session, busy = false;
 const q = $('question');
@@ -30,9 +32,32 @@ function button(label, glyph, action, cls = '') {
   b.onclick = action;
   return b;
 }
-async function api(path, data) {
+async function api(path, data, preview, tick) {
+  const headers = {'Content-Type':'application/json','X-RepoMind':token};
+  if (preview) headers.Accept = 'application/x-ndjson';
   const res = await fetch(path, {method: 'POST', cache: 'no-store', credentials: 'omit',
-    headers: {'Content-Type':'application/json','X-RepoMind':token}, body:JSON.stringify(data)});
+    headers, body:JSON.stringify(data)});
+  if (res.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '', evidence;
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) throw new Error('Answer interrupted. Check the RepoMind terminal.');
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const message = JSON.parse(line);
+        if (message.error) throw new Error(message.error);
+        if (message.elapsed) tick(message.elapsed);
+        if (message.preview) {
+          evidence = message.preview;
+          preview(evidence);
+        }
+        if (message.partial && evidence) preview({...evidence, ...message.partial});
+        if (message.answer && evidence) return {...evidence, ...message.answer};
+      }
+    }
+  }
   const result = await res.json();
   if (!res.ok) throw new Error(result.error || 'Request failed.');
   return result;
@@ -92,7 +117,7 @@ function ideas() {
     ['flow','Find a route or event','…','auto']
   ] : [
     ['learn','Explain a concept from first principles','Teach me how … works here, starting with the underlying concept. Walk through an example.','learn'],
-    ['flow','Trace a request across services','Trace … from its entry point across services. Explain what changes at each step and where the evidence stops.','architecture'],
+    ['flow','Map a service and trace a request','Draw high-level and implementation diagrams for … . Explain its purpose, then trace one request, data changes, failure paths and missing links.','architecture'],
     ['code','Walk through an implementation','Walk through … with a concrete input. Explain the branches, output and failure paths.','deep']
   ];
   for (const [glyph, label, text, style] of choices) {
@@ -118,32 +143,105 @@ function sourcePanel(hits) {
   }
   return panel;
 }
-function paragraph(block, panel) {
-  const p = el('p');
-  // Source and model text always enter the page as text nodes.
-  block.text.split(/(`[^`]+`)/g).forEach((s,i) => p.append(i%2 ? el('code','',s.slice(1,-1)) : s));
-  for (const ref of block.sources) {
+function citations(parent, refs, panel, line) {
+  for (const ref of refs) {
     const target = panel.children[ref];
     const b = button(target.firstChild.textContent, null, () => {
       panel.open = target.open = true;
       target.firstChild.focus({preventScroll:true});
       target.scrollIntoView({block:'center'});
+      if (line) requestAnimationFrame(() => {
+        target.ontoggle();
+        panel.querySelector('.highlight')?.classList.remove('highlight');
+        const marker = Array.from(target.querySelectorAll('pre span')).find(s => Number(s.textContent) === line);
+        marker?.classList.add('highlight');
+        marker?.scrollIntoView({block:'center'});
+      });
     },'cite');
     b.textContent = ref;
-    p.append(b);
+    parent.append(b);
   }
+}
+function paragraph(block, panel) {
+  const p = el('p');
+  // Source and model text always enter the page as text nodes.
+  block.text.split(/(`[^`]+`)/g).forEach((s,i) => p.append(i%2 ? el('code','',s.slice(1,-1)) : s));
+  citations(p, block.sources, panel);
   return p;
+}
+function flowMap(result, panel) {
+  const box = el('section','flowMap');
+  const top = el('div','flowHeader');
+  const heading = el('strong','','Source map');
+  heading.prepend(icon('flow'));
+  const choices = el('div','mapChoices');
+  const body = el('div','mapBody');
+  const legend = el('div','mapLegend');
+  top.append(heading,choices);
+  box.append(top,body,legend);
+  function show(key) {
+    for (const b of choices.children) b.setAttribute('aria-pressed', String(b.value === key));
+    body.replaceChildren();
+    const edges = result.diagram[key];
+    if (key === 'system' && result.diagram.path.length) {
+      const path = result.diagram.path;
+      const [repo] = result.hits[path[0].sources[0]-1];
+      body.append(el('div','mapFile','Possible local path · ' + repo));
+      const trail = el('div','mapPath');
+      const start = el('div','node',path[0].left);
+      citations(start, [path[0].sources[0]], panel);
+      trail.append(start);
+      for (const e of path) {
+        const target = el('div','node',e.right);
+        citations(target, [e.sources[1]], panel);
+        trail.append(el('span','', e.label + ' ⇢'), target);
+      }
+      body.append(trail,el('div','mapFile','Service boundaries and files'));
+    }
+    if (!edges.length) body.append(el('div','mapEmpty','No matching code patterns in these excerpts.'));
+    let source;
+    for (const edge of edges) {
+      if (key === 'code' && edge.sources[0] !== source) {
+        source = edge.sources[0];
+        const [repo,path,a,b] = result.hits[source-1];
+        const group = el('div','mapFile',repo + '/' + path + ':' + a + '–' + b);
+        body.append(group);
+      }
+      const row = el('div','mapRow' + (edge.possible ? ' possible' : ''));
+      const link = el('div','mapLink',edge.label);
+      if (edge.possible) link.append(el('small','','possible'));
+      const refs = el('div','mapRefs',edge.line ? 'L' + edge.line : '');
+      citations(refs, edge.sources, panel, edge.line);
+      row.append(el('div','node',edge.left), link, el('div','node',edge.right), refs);
+      body.append(row);
+    }
+    legend.textContent = key === 'system'
+      ? 'Static source patterns. Dashed arrows mark possible links. Passing an argument does not prove it runs.'
+      : 'Source order within each excerpt. Branches can take different paths. Select a number to jump to the line.';
+    body.scrollTop = 0;
+  }
+  for (const [key, label] of [['system','High level'],['code','Implementation']]) {
+    const b = button(label, null, () => show(key));
+    b.value = key;
+    b.textContent = label;
+    choices.append(b);
+  }
+  show('system');
+  return box;
 }
 function diagnostics(result) {
   const {stats:s, blocks, skipped, hits} = result;
   const details = el('details','diagnostics');
   const cited = new Set(blocks.flatMap(b => b.sources.map(i => hits[i-1][0])));
-  const timing = [s.search_ms + ' ms search', (s.answer_ms/1000).toFixed(1) + ' s answer'];
+  const timing = [s.search_ms + ' ms search'];
+  if (s.answer_ms !== undefined) timing.push((s.answer_ms/1000).toFixed(1) + ' s answer');
   if (s.passes) timing.push(s.passes + (s.passes===1 ? ' pass' : ' passes'));
   details.append(el('summary','',timing.join(' · ')));
   const notes = [s.search + ' search · ' + blocks.length + ' paragraphs · ' + cited.size + ' repositories cited'];
   if (s.added) notes.push(s.added + ' additional paragraphs passed the second check.');
   if (s.recovered) notes.push(s.recovered + ' paragraphs recovered on retry.');
+  if (s.followed) notes.push('Followed ' + s.followed + ' local function definitions.');
+  if (s.uncited) notes.push('Requested repositories missing from the prose · ' + s.uncited);
   if (s.rejected) notes.push('First pass rejected ' + s.rejected + ' · ' + s.reasons.join(', '));
   if (skipped) notes.push(skipped + ' omitted after source checks.');
   if (s.gaps?.length) notes.push('Sections without a separate paragraph · ' + s.gaps.join(', '));
@@ -157,7 +255,7 @@ function turnView(turn) {
   const byline = el('div','speaker');
   byline.append(icon('logo'),'RepoMind',el('small','',turn.label));
   box.append(el('div','question',turn.question),byline);
-  if (turn.pending) {
+  if (turn.pending && !turn.result) {
     box.append(el('div','wait',session.lexical ? 'Searching the local index…' : 'Reading sources and preparing an explanation…'));
     return box;
   }
@@ -166,17 +264,24 @@ function turnView(turn) {
     box.append(el('div','warning',turn.error));
   } else {
     const {hits, blocks, skipped, warning, scope:targets, outline} = turn.result;
-    const panel = sourcePanel(hits);
+    const panel = turn.panel ??= sourcePanel(hits);
     if (targets) {
       box.append(el('div','scopeNote','Searching only ' + targets.join(' · ')));
       const missing = targets.filter(name => !hits.some(hit => hit[0] === name));
       if (missing.length) box.append(el('div','warning','No excerpts selected for ' + missing.join(', ')));
     }
+    if (turn.result.diagram) box.append(turn.map ??= flowMap(turn.result, panel));
     let section = '';
     for (const block of blocks) {
       if (section !== block.section && block.section !== 'Answer') box.append(el('h3','',block.section));
       section = block.section;
       box.append(paragraph(block, panel));
+    }
+    if (turn.pending) {
+      const message = blocks.length ? 'Checking missing sections and sources…' : 'Sources ready · Writing the explanation locally…';
+      turn.wait = el('div','wait',message);
+      box.append(turn.wait,panel);
+      return box;
     }
     if (warning) box.append(el('div','warning',warning));
     else if (skipped || turn.result.stats?.supplement_failed) {
@@ -189,13 +294,23 @@ function turnView(turn) {
       box.append(el('h3','','Source guide · static matches'));
       for (const note of outline) box.append(paragraph(note, panel));
     }
-    panel.open = !blocks.length && !outline;
-    if (panel.open) panel.children[1].open = true;
+    if (!blocks.length && !outline && !turn.result.diagram) panel.open = panel.children[1].open = true;
     box.append(panel);
     if (turn.result.stats && !session.lexical) box.append(diagnostics(turn.result));
-    if (blocks.length) {
+    if (blocks.length || turn.result.diagram) {
       const copy = button('Copy answer with references','copy', async () => {
-        const text = blocks.map(b => b.text+' '+b.sources.map(i=>'['+i+']').join(' ')).join('\n\n');
+        const parts = [];
+        if (turn.result.diagram) {
+          for (const [key,label] of [['path','Candidate path'],['system','Service map'],['code','Implementation map']]) {
+            if (!turn.result.diagram[key].length) continue;
+            parts.push(label + ' · Dashed arrows indicate possible links');
+            for (const e of turn.result.diagram[key]) {
+              parts.push(e.left+' — '+e.label+(e.possible?' ⇢ ':' → ')+e.right+' '+e.sources.map(i=>'['+i+']').join(' '));
+            }
+          }
+        }
+        for (const b of blocks) parts.push(b.section+'\n'+b.text+' '+b.sources.map(i=>'['+i+']').join(' '));
+        const text = parts.join('\n\n');
         const refs = hits.map(([r,f,a,b],i) => '['+(i+1)+'] '+r+'/'+f+':'+a+'-'+b);
         try {
           await navigator.clipboard.writeText(text+'\n\n'+refs.join('\n'));
@@ -212,14 +327,14 @@ function turnView(turn) {
   box.append(actions);
   return box;
 }
-function render() {
+function render(scroll = true) {
   $('title').textContent = title(active);
   $('welcome').hidden = !!active.turns.length;
   $('thread').replaceChildren(...active.turns.map(turnView));
   recent();
   updateInput();
   const last = $('thread').lastElementChild;
-  if (last) last.scrollIntoView({block:'start'});
+  if (last && scroll) last.scrollIntoView({block:'start'});
 }
 async function send(event) {
   event.preventDefault();
@@ -245,12 +360,19 @@ async function send(event) {
   q.value = t.draft = '';
   render();
   try {
-    turn.result = await api('/ask',{question,style:t.style,quality:t.quality,repo:t.repo || null,history});
+    turn.result = await api('/ask',{question,style:t.style,quality:t.quality,repo:t.repo || null,history}, data => {
+      turn.result = data;
+      if (t === active) render(!turn.panel);
+    }, seconds => {
+      if (turn.wait) turn.wait.textContent = (turn.result.blocks.length ? 'Checking missing sections' : 'Writing the explanation locally') + ' · ' + seconds + ' s';
+    });
   } catch (e) {
-    turn.error = e instanceof TypeError ? 'Connection lost. Check the local RepoMind terminal.' : e.message;
+    const error = e instanceof TypeError ? 'Connection lost. Check the local RepoMind terminal.' : e.message;
+    if (turn.result) turn.result.warning = error;
+    else turn.error = error;
   } finally {
     busy = turn.pending = false;
-    if (t === active) render();
+    if (t === active) render(!turn.panel);
     else { recent(); updateInput(); }
   }
 }
@@ -284,7 +406,7 @@ api('/session',{}).then(data => {
   for (const repo of data.repos) scope.add(new Option(repo,repo));
   $('connection').className = 'ready';
   $('connection').lastChild.textContent = data.repos.length+' '+(data.repos.length===1?'repository':'repositories')+' · Local';
-  $('model').lastChild.textContent = data.lexical ? 'Offline search' : 'Gemma 4 · 12B';
+  $('model').lastChild.textContent = data.lexical ? 'Offline search' : 'Gemma 4 · ' + data.model.split(':')[1].toUpperCase();
   $('stylePicker').hidden = data.lexical;
   $('qualityPicker').hidden = data.lexical;
   if (data.lexical) {

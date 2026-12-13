@@ -3,16 +3,26 @@ from array import array
 import http.client
 import json
 import math
+import os
 import time
 
 from safety import OperationError
 
 EMBED = "embeddinggemma-2:270m"
 CHAT = "gemma4:12b"
+CHAT_MODELS = (CHAT, "gemma4:26b")
 # Maximum response bytes and socket inactivity timeout in seconds.
 LIMITS = {"tags": (2 << 20, 10), "embed": (8 << 20, 180), "chat": (512 << 10, 600)}
 MAX_BATCH = 16
 MAX_WIDTH = 65536
+
+
+def chat_model(tag=None):
+    if tag is None:
+        tag = os.environ.get("REPOMIND_CHAT_MODEL", CHAT)
+    if tag not in CHAT_MODELS:
+        raise OperationError("REPOMIND_CHAT_MODEL must be gemma4:12b or gemma4:26b")
+    return tag
 
 
 def unique_fields(pairs):
@@ -79,7 +89,8 @@ def api(route, payload=None):
         conn.close()
 
 
-def check(chat=False):
+def check(chat=False, *, model=None):
+    tags = (EMBED, chat_model(model)) if chat else (EMBED,)
     models = api("tags").get("models")
     if not isinstance(models, list):
         raise OperationError("Invalid local model inventory")
@@ -88,7 +99,7 @@ def check(chat=False):
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or item["name"] in local:
             raise OperationError("Invalid or duplicate local model entry")
         local[item["name"]] = item
-    for tag in ([EMBED, CHAT] if chat else [EMBED]):
+    for tag in tags:
         item = local.get(tag, {})
         digest = item.get("digest")
         if (not isinstance(digest, str) or not digest.strip() or len(digest) > 256
@@ -121,12 +132,13 @@ def embed(inputs, *, release=False):
     return results
 
 
-def chat(messages, *, schema=None, warm=False, stats=None):
+def chat(messages, *, schema=None, warm=False, stats=None, model=None):
     # Gemma can otherwise spend the output budget on thinking. Only accept
     # final assistant text, even if the server ignores the thinking control.
-    payload = {"model": CHAT, "stream": False, "think": False,
+    tag = chat_model(model)
+    payload = {"model": tag, "stream": False, "think": False,
         "keep_alive": "60s" if warm else 0, "messages": messages,
-        "options": {"num_ctx": 16384, "num_predict": 2200 if schema else 1400, "temperature": 0.1}}
+        "options": {"num_ctx": 16384, "num_predict": 2200 if schema else 1400, "temperature": 0}}
     if schema:
         payload["format"] = schema
     response = api("chat", payload)
@@ -136,8 +148,8 @@ def chat(messages, *, schema=None, warm=False, stats=None):
             value = response.get(key)
             if type(value) is int and 0 <= value < 10**15:
                 stats[key] = stats.get(key, 0) + value
-    if response.get("model", CHAT) != CHAT:
-        raise OperationError("Chat model mismatch. Check the installed gemma4:12b tag")
+    if response.get("model", tag) != tag:
+        raise OperationError("Chat model mismatch. Check the installed " + tag + " tag")
     if response.get("done") is not True:
         raise OperationError("Ollama did not confirm chat completion. Check the local server version")
     if response.get("done_reason") == "length":
@@ -164,8 +176,8 @@ def check_chat():
         raise OperationError("Chat responded but failed the arithmetic check. Expected a single 5")
 
 
-def generate(prompt, *, system, schema, warm=False, stats=None):
+def generate(prompt, *, system, schema, warm=False, stats=None, model=None):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 24000:
         raise OperationError("Use a nonempty prompt within 24000 bytes")
     return chat([{"role": "system", "content": system},
-                 {"role": "user", "content": prompt}], schema=schema, warm=warm, stats=stats)
+                 {"role": "user", "content": prompt}], schema=schema, warm=warm, stats=stats, model=model)
